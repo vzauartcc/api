@@ -1,5 +1,6 @@
 import { captureMessage } from '@sentry/node';
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { isValidObjectId } from 'mongoose';
 import { getCacheInstance } from '../../app.js';
 import discord from '../../helpers/discord.js';
 import {
@@ -9,7 +10,6 @@ import {
 	throwInternalServerErrorException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
-import { sendMail } from '../../helpers/mailer.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { deleteFromS3, generateS3SignedUrl } from '../../helpers/s3.js';
 import zau from '../../helpers/zau.js';
@@ -19,12 +19,54 @@ import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import EventModel from '../../models/event.js';
 import type { IEventPosition, IEventPositionData } from '../../models/eventPosition.js';
 import type { IEventSignup } from '../../models/eventSignup.js';
-import { UserModel, type IUser } from '../../models/user.js';
+import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
 import staffingRequestRouter from './staffingrequest.js';
 
 const router = Router();
 const BANNER_SIZE_LIMIT = 5 * 1024 * 1024;
+const EVENT_NAME_MAX = 100;
+const EVENT_DESCRIPTION_MAX = 2000;
+
+function validateEventName(name: unknown): string {
+	if (typeof name !== 'string' || !name.trim()) {
+		throwBadRequestException('Event name is required');
+	}
+	if (name.length > EVENT_NAME_MAX) {
+		throwBadRequestException(`Event name must be ${EVENT_NAME_MAX} characters or less`);
+	}
+	return name;
+}
+
+function validateEventDescription(description: unknown): string {
+	if (description === undefined || description === null) return '';
+	if (typeof description !== 'string') {
+		throwBadRequestException('Event description must be a string');
+	}
+	if (description.length > EVENT_DESCRIPTION_MAX) {
+		throwBadRequestException(
+			`Event description must be ${EVENT_DESCRIPTION_MAX} characters or less`,
+		);
+	}
+	return description;
+}
+
+function parseEventDates(startTime: unknown, endTime: unknown): { start: Date; end: Date } {
+	const start = typeof startTime === 'string' ? new Date(startTime) : new Date(Number.NaN);
+	const end = typeof endTime === 'string' ? new Date(endTime) : new Date(Number.NaN);
+
+	if (Number.isNaN(start.getTime())) {
+		throwBadRequestException('Invalid event start time');
+	}
+	if (Number.isNaN(end.getTime())) {
+		throwBadRequestException('Invalid event end time');
+	}
+	if (end.getTime() <= start.getTime()) {
+		throwBadRequestException('Event end time must be after start time');
+	}
+
+	return { start, end };
+}
 
 router.use('/staffingrequest', staffingRequestRouter);
 
@@ -401,13 +443,37 @@ router.patch(
 				throwBadRequestException('Invalid event slug');
 			}
 
+			if (!req.body) {
+				throwBadRequestException('Body required');
+			}
+
 			const { position, cid } = req.body;
+
+			if (typeof position !== 'string' || !isValidObjectId(position)) {
+				throwBadRequestException('Invalid position');
+			}
+
+			let takenBy: number | null = null;
+			if (cid !== undefined && cid !== null) {
+				const parsedCid = Number(cid);
+				if (!Number.isInteger(parsedCid)) {
+					throwBadRequestException('Invalid CID');
+				}
+
+				// Lightweight existence check; `cid` is uniquely indexed, so this is an index-only lookup.
+				const userExists = await UserModel.exists({ cid: parsedCid });
+				if (!userExists) {
+					throwBadRequestException(`User with CID ${parsedCid} not found`);
+				}
+
+				takenBy = parsedCid;
+			}
 
 			const eventData = await EventModel.findOneAndUpdate(
 				{ url: req.params['slug'], deleted: false, 'positions._id': position },
 				{
 					$set: {
-						'positions.$.takenBy': cid || null,
+						'positions.$.takenBy': takenBy,
 					},
 				},
 				{
@@ -430,10 +496,10 @@ router.patch(
 				throwInternalServerErrorException('Position does not exist');
 			}
 
-			if (cid) {
+			if (takenBy) {
 				await DossierModel.create({
 					by: req.user.cid,
-					affected: cid,
+					affected: takenBy,
 					action: `%b assigned %a to *${assignedPosition.pos}* for *${eventData.name}*.`,
 					actionType: ACTION_TYPE.ASSIGN_EVENT_POSITION,
 				});
@@ -460,8 +526,18 @@ router.post(
 	isEventsTeam,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			const event = req.body.event;
-			const imageUrl = req.body.imageUrl;
+			if (!req.body) {
+				throwBadRequestException('Body required');
+			}
+
+			const { event, imageUrl } = req.body;
+
+			if (typeof event !== 'string' || !event) {
+				throwBadRequestException('Banner identifier is required');
+			}
+			if (imageUrl !== undefined && typeof imageUrl !== 'string') {
+				throwBadRequestException('Invalid image URL');
+			}
 
 			const eventData = await EventModel.findOne({ bannerUrl: event, deleted: false })
 				.lean()
@@ -480,8 +556,10 @@ router.post(
 					await discord.editEvent(eventData.discordEventId, {
 						image: imageUrl,
 					});
-				} catch {
-					// do nothing
+				} catch (e) {
+					captureMessage('Failed to update Discord event banner', {
+						extra: { error: String(e), event },
+					});
 				}
 			}
 
@@ -602,9 +680,7 @@ router.post(
 									data: data2,
 								},
 							});
-							throwInternalServerErrorException(
-								'Discord failed to recreate the event message.',
-							);
+							throwInternalServerErrorException('Discord failed to recreate the event message.');
 						}
 
 						if (data2 && data2.id) {
@@ -618,9 +694,7 @@ router.post(
 						}
 
 						captureMessage('Discord webhook retry returned no message id', data2);
-						throwInternalServerErrorException(
-							'Discord failed to recreate the event message.',
-						);
+						throwInternalServerErrorException('Discord failed to recreate the event message.');
 					}
 					const messageId = (data as { id: string }).id;
 					if (!messageId) {
@@ -650,12 +724,20 @@ router.post(
 
 router.post('/', getUser, isEventsTeam, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		if (!req.body) {
+			throwBadRequestException('Body required');
+		}
+
 		if (!req.body.fileType) {
 			throwBadRequestException('File path missing');
 		}
 
+		const name = validateEventName(req.body.name);
+		const description = validateEventDescription(req.body.description);
+		const { start, end } = parseEventDates(req.body.startTime, req.body.endTime);
+
 		const url =
-			req.body.name
+			name
 				.replace(/\s+/g, '-')
 				.toLowerCase()
 				.replace(/^-+|-+(?=-|$)/g, '')
@@ -690,29 +772,24 @@ router.post('/', getUser, isEventsTeam, async (req: Request, res: Response, next
 		let discordEventId;
 		try {
 			const desc = req.body.requiresEventEndorsement
-				? `**Event Endorsement Required**\n${req.body.description}`
-				: req.body.description;
+				? `**Event Endorsement Required**\n${description}`
+				: description;
 
-			const response = await discord.createEvent(
-				req.body.name,
-				desc,
-				new Date(req.body.startTime),
-				undefined,
-				new Date(req.body.endTime),
-			);
+			// Dates are validated above, so any failure here is Discord-side.
+			const response = await discord.createEvent(name, desc, start, undefined, end);
 
 			discordEventId = response.id;
 		} catch (e) {
-			console.log('failed to create discord event', e);
+			captureMessage('Failed to create Discord event', { extra: { error: String(e) } });
 		}
 
 		await EventModel.create({
-			name: req.body.name,
-			description: req.body.description,
+			name,
+			description,
 			url: url,
 			bannerUrl: fileName,
-			eventStart: req.body.startTime,
-			eventEnd: req.body.endTime,
+			eventStart: start,
+			eventEnd: end,
 			createdBy: req.user.cid,
 			open: true,
 			submitted: false,
@@ -755,6 +832,10 @@ router.put(
 				throwNotFoundException('Event Not Found');
 			}
 
+			if (!req.body) {
+				throwBadRequestException('Body required');
+			}
+
 			const {
 				name,
 				description,
@@ -764,10 +845,14 @@ router.put(
 				requiresEventEndorsement,
 				fileType,
 			} = req.body;
-			if (eventData.name !== name) {
-				eventData.name = name;
+			const validatedName = validateEventName(name);
+			const validatedDescription = validateEventDescription(description);
+			const { start, end } = parseEventDates(startTime, endTime);
+
+			if (eventData.name !== validatedName) {
+				eventData.name = validatedName;
 				eventData.url =
-					name
+					validatedName
 						.replace(/\s+/g, '-')
 						.toLowerCase()
 						.replace(/^-+|-+(?=-|$)/g, '')
@@ -775,9 +860,9 @@ router.put(
 					'-' +
 					Date.now().toString().slice(-5);
 			}
-			eventData.description = description;
-			eventData.eventStart = startTime;
-			eventData.eventEnd = endTime;
+			eventData.description = validatedDescription;
+			eventData.eventStart = start;
+			eventData.eventEnd = end;
 			eventData.requiresEventEndorsement = requiresEventEndorsement;
 
 			const computedPositions: IEventPositionData[] = [];
@@ -876,8 +961,8 @@ router.put(
 						startTime: eventData.eventStart,
 						endTime: eventData.eventEnd,
 					});
-				} catch (_) {
-					// do nothing
+				} catch (e) {
+					captureMessage('Failed to update Discord event', { extra: { error: String(e) } });
 				}
 			} else {
 				try {
@@ -890,8 +975,8 @@ router.put(
 					);
 
 					eventData.discordEventId = response.id;
-				} catch (_) {
-					// do nothing
+				} catch (e) {
+					captureMessage('Failed to create Discord event', { extra: { error: String(e) } });
 				}
 			}
 
@@ -975,41 +1060,62 @@ router.patch(
 				throwBadRequestException('Invalid event slug');
 			}
 
-			await EventModel.updateOne(
-				{ url: req.params['slug'], deleted: false },
-				{
-					$set: {
-						positions: req.body.assignment,
-						submitted: true,
-					},
-				},
-			).exec();
-
 			const eventData = await EventModel.findOne(
 				{ url: req.params['slug'], deleted: false },
-				'name url signups',
-			)
-				.populate('signups.user', 'fname lname email cid')
-				.exec();
+				'name url signups positions',
+			).exec();
 			if (!eventData) {
 				throwNotFoundException('Event Not Found');
 			}
 
-			eventData.signups.forEach(async (signup: IEventSignup) => {
-				const user = signup.user as IUser;
-				if (user.email) {
-					sendMail({
-						to: user.email,
-						subject: `Position Assignments for ${eventData.name} | Chicago ARTCC`,
-						template: 'event',
-						context: {
-							eventTitle: eventData.name,
-							name: `${user.name}`,
-							slug: eventData.url,
-						},
-					});
+			const assignment = req.body?.assignment;
+			if (!Array.isArray(assignment)) {
+				throwBadRequestException('Assignment must be an array of positions');
+			}
+
+			const signupCids = new Set(eventData.signups.map((signup) => Number(signup.cid)));
+			const knownPositions = new Set(eventData.positions.map((position) => position.pos));
+
+			// Project explicitly instead of $set-ing the client array: only these four fields persist.
+			const positions: IEventPositionData[] = assignment.map((entry: unknown) => {
+				if (!entry || typeof entry !== 'object') {
+					throwBadRequestException('Invalid position entry');
 				}
+
+				const { pos, type, code, takenBy } = entry as Record<string, unknown>;
+
+				if (typeof pos !== 'string' || !pos) {
+					throwBadRequestException('Position `pos` is required');
+				}
+				if (!knownPositions.has(pos)) {
+					throwBadRequestException(`Unknown position: ${pos}`);
+				}
+				if (typeof type !== 'string' || !type) {
+					throwBadRequestException(`Position ${pos} is missing \`type\``);
+				}
+				if (typeof code !== 'string' || !code) {
+					throwBadRequestException(`Position ${pos} is missing \`code\``);
+				}
+
+				if (takenBy === undefined || takenBy === null) {
+					return { pos, type, code };
+				}
+
+				const cid = Number(takenBy);
+				if (!Number.isInteger(cid) || !signupCids.has(cid)) {
+					throwBadRequestException(`CID ${String(takenBy)} is not signed up for this event`);
+				}
+
+				return { pos, type, code, takenBy: cid };
 			});
+
+			const updateResult = await EventModel.updateOne(
+				{ url: eventData.url, deleted: false },
+				{ $set: { positions, submitted: true } },
+			).exec();
+			if (updateResult.matchedCount === 0) {
+				throwNotFoundException('Event Not Found');
+			}
 
 			await DossierModel.create({
 				by: req.user.cid,
