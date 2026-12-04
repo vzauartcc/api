@@ -16,6 +16,7 @@ import {
 	OAUTH_BROWSER_COOKIE,
 	OAUTH_STATE_TTL_SECONDS,
 } from '../../helpers/oauth.js';
+import { getVatsimClientId } from '../../helpers/vatsimOauth.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { userOrInternal } from '../../middleware/auth.js';
@@ -180,6 +181,11 @@ router.get('/login/state', async (req: Request, res: Response, next: NextFunctio
 		}
 
 		const issued = await issueOAuthState(req.app.redis, { flow: 'vatsim', browserId });
+		const clientId = getVatsimClientId(req.headers.origin);
+
+		if (!clientId) {
+			throwInternalServerErrorException('VATSIM OAuth is not configured');
+		}
 
 		res.cookie(OAUTH_BROWSER_COOKIE, browserId, {
 			httpOnly: true,
@@ -189,7 +195,7 @@ router.get('/login/state', async (req: Request, res: Response, next: NextFunctio
 			domain: process.env['DOMAIN'],
 		});
 
-		return res.status(status.OK).json(issued);
+		return res.status(status.OK).json({ ...issued, clientId });
 	} catch (e) {
 		return next(e);
 	}

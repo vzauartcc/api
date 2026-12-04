@@ -2,6 +2,7 @@ import axios from 'axios';
 import type { NextFunction, Request, Response } from 'express';
 import { throwBadRequestException, throwForbiddenException } from '../helpers/errors.js';
 import { consumeOAuthState, OAUTH_BROWSER_COOKIE } from '../helpers/oauth.js';
+import { getVatsimClientId, IDS_ORIGIN } from '../helpers/vatsimOauth.js';
 import status from '../types/status.js';
 
 export default async function (req: Request, res: Response, next: NextFunction) {
@@ -23,7 +24,7 @@ export default async function (req: Request, res: Response, next: NextFunction) 
 	const vatsimOauthEndpoint = process.env['VATSIM_AUTH_ENDPOINT'] + '/oauth/token';
 
 	const allowedOrigins = new Map<string, string>([
-		['https://ids.zauartcc.org', 'https://ids.zauartcc.org/login/verify'],
+		[IDS_ORIGIN, `${IDS_ORIGIN}/login/verify`],
 		['https://staging.zauartcc.org', 'https://staging.zauartcc.org/login/verify'],
 		['https://zauartcc.org', 'https://zauartcc.org/login/verify'],
 	]);
@@ -38,10 +39,10 @@ export default async function (req: Request, res: Response, next: NextFunction) 
 	params.append('code', code);
 	params.append('redirect_uri', redirectUrl);
 
-	let clientId = process.env['VATSIM_AUTH_CLIENT_ID'];
+	const clientId = getVatsimClientId(origin)!;
 	let clientSecret = process.env['VATSIM_AUTH_CLIENT_SECRET']!;
 
-	if (req.headers.origin === 'https://ids.zauartcc.org') {
+	if (origin === IDS_ORIGIN) {
 		if (
 			!process.env['VATSIM_AUTH_CLIENT_ID_IDS'] ||
 			!process.env['VATSIM_AUTH_CLIENT_SECRET_IDS']
@@ -49,7 +50,6 @@ export default async function (req: Request, res: Response, next: NextFunction) 
 			return res.status(status.INTERNAL_SERVER_ERROR).json();
 		}
 
-		clientId = process.env['VATSIM_AUTH_CLIENT_ID_IDS'];
 		clientSecret = process.env['VATSIM_AUTH_CLIENT_SECRET_IDS'];
 	}
 
