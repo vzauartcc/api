@@ -384,7 +384,10 @@ router.delete(
 					},
 				},
 			).exec();
-			await FeedbackModel.updateMany({ reviewerCid: user.cid }, { $set: { reviewerCid: -2 } }).exec();
+			await FeedbackModel.updateMany(
+				{ reviewerCid: user.cid },
+				{ $set: { reviewerCid: -2 } },
+			).exec();
 
 			await NewsModel.updateMany({ createdBy: user.cid }, { $set: { createdBy: -2 } }).exec();
 

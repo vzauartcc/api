@@ -555,22 +555,19 @@ router.post(
 			let vatusaId = 0;
 
 			if (!zau.isDev) {
-				const vatusaRes = await vatusaApi.post(
-					`/user/${req.body.student}/training/record`,
-					{
-						instructor_id: req.user.cid,
-						session_date: DateTime.fromJSDate(start).toFormat('y-MM-dd HH:mm'),
-						position: req.body.position,
-						duration: duration,
-						movements: req.body.movements,
-						score: req.body.progress,
-						notes: sanitizeInput(req.body.studentNotes),
-						ots_status: req.body.ots,
-						location: req.body.location,
-						is_cbt: false,
-						solo_granted: false,
-					},
-				);
+				const vatusaRes = await vatusaApi.post(`/user/${req.body.student}/training/record`, {
+					instructor_id: req.user.cid,
+					session_date: DateTime.fromJSDate(start).toFormat('y-MM-dd HH:mm'),
+					position: req.body.position,
+					duration: duration,
+					movements: req.body.movements,
+					score: req.body.progress,
+					notes: sanitizeInput(req.body.studentNotes),
+					ots_status: req.body.ots,
+					location: req.body.location,
+					is_cbt: false,
+					solo_granted: false,
+				});
 
 				vatusaId = vatusaRes.data.data.id ?? 0;
 
