@@ -803,8 +803,13 @@ router.put('/:cid/roles', internalAuth, async (req: Request, res: Response, next
 			}
 		});
 
-		// No new roles are being added.
-		if (finalRoleCodes.every((r) => oldRoles.includes(r))) {
+		const oldRoleSet = new Set(oldRoles);
+		const newRoleSet = new Set(finalRoleCodes);
+
+		const unchanged =
+			oldRoleSet.size === newRoleSet.size && [...newRoleSet].every((r) => oldRoleSet.has(r));
+
+		if (unchanged) {
 			return res.status(status.OK).json();
 		}
 
