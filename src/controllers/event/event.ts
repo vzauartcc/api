@@ -565,15 +565,15 @@ router.post(
 				embeds: embeds,
 			};
 
+			if (!process.env['DISCORD_WEBHOOK']) {
+				throwInternalServerErrorException('DISCORD_WEBHOOK is not configured');
+			}
+
 			const isEdit = !!eventData.discordId;
 
 			const webhookUrl = !isEdit
 				? process.env['DISCORD_WEBHOOK']
 				: `${process.env['DISCORD_WEBHOOK']}/messages/${eventData.discordId}`;
-
-			if (!webhookUrl) {
-				throwInternalServerErrorException('Webook URL not found');
-			}
 
 			try {
 				const response = await fetch(`${webhookUrl}?wait=true`, {
@@ -593,7 +593,20 @@ router.post(
 							body: JSON.stringify(params),
 						});
 
-						const data2 = (await res2.json()) as any;
+						const data2 = (await res2.json().catch(() => null)) as any;
+
+						if (!res2.ok) {
+							captureMessage('Discord webhook retry failed', {
+								extra: {
+									status: res2.status,
+									data: data2,
+								},
+							});
+							throwInternalServerErrorException(
+								'Discord failed to recreate the event message.',
+							);
+						}
+
 						if (data2 && data2.id) {
 							await EventModel.findOneAndUpdate(
 								{ url: url, deleted: false },
@@ -603,7 +616,11 @@ router.post(
 
 							return res.status(status.OK).json();
 						}
-						return;
+
+						captureMessage('Discord webhook retry returned no message id', data2);
+						throwInternalServerErrorException(
+							'Discord failed to recreate the event message.',
+						);
 					}
 					const messageId = (data as { id: string }).id;
 					if (!messageId) {
