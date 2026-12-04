@@ -186,35 +186,32 @@ router.get('/:id', getUser, async (req: Request, res: Response, next: NextFuncti
 			throwBadRequestException('Invalid ID');
 		}
 
-		const isIns = ['ta', 'ins', 'mtr', 'ia', 'atm', 'datm'].some((r) =>
-			req.user.roleCodes.includes(r),
-		);
-
-		let session = null;
-		if (isIns) {
-			session = await TrainingSessionModel.findById(req.params['id'])
-				.populate('student', 'fname lname cid vis')
-				.populate('instructor', 'fname lname cid')
-				.populate('milestone', 'name code')
-				.lean()
-				.cache('10 minutes', `sessions-instructor-session-${req.params['id']}`)
-				.exec();
-		} else {
-			session = await TrainingSessionModel.findById(req.params['id'])
-				.select('-insNotes')
-				.populate('student', 'fname lname cid vis')
-				.populate('instructor', 'fname lname cid')
-				.populate('milestone', 'name code')
-				.lean()
-				.cache('10 minutes', `sessions-student-session-${req.params['id']}`)
-				.exec();
-		}
+		const session = await TrainingSessionModel.findById(req.params['id'])
+			.populate('student', 'fname lname cid vis')
+			.populate('instructor', 'fname lname cid')
+			.populate('milestone', 'name code')
+			.lean()
+			.cache('10 minutes', `sessions-session-${req.params['id']}`)
+			.exec();
 
 		if (!session) {
 			throwNotFoundException('Training Session Not Found');
 		}
 
-		return res.status(status.OK).json(session);
+		const isStaff = req.user.isTrainingStaff;
+		const isOwner = session.studentCid === req.user.cid;
+		const isInstructor = session.instructorCid === req.user.cid;
+
+		if (!isStaff && !isOwner && !isInstructor) {
+			throwNotFoundException('Training Session Not Found');
+		}
+
+		if (isStaff && !isOwner) {
+			return res.status(status.OK).json(session);
+		}
+
+		const { insNotes: _insNotes, ...studentView } = session;
+		return res.status(status.OK).json(studentView);
 	} catch (e) {
 		return next(e);
 	}
