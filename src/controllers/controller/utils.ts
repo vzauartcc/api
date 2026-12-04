@@ -143,9 +143,7 @@ export function grantCerts(
 }
 
 export async function clearUserCache(id: number) {
-	clearCachePrefix('user-');
-	clearCachePrefix('users-');
-	await getCacheInstance().clear('users');
+	await clearCachePrefix('user');
 	await getCacheInstance().clear('discord-users');
 	await getCacheInstance().clear(`auth-${id}`);
 }

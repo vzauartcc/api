@@ -22,8 +22,9 @@ export async function getUsersWithPrivacy(user: IUser, findOptions = {}) {
 				},
 			};
 
-	const cacheKey =
-		Object.keys(findOptions).length === 0 ? 'users' : `user-${JSON.stringify(findOptions)}`;
+	const scope = isStaff ? 'staff' : 'member';
+	const base = Object.keys(findOptions).length === 0 ? 'users' : 'user';
+	const cacheKey = `${base}-${scope}-${JSON.stringify(findOptions)}`;
 
 	const results = await UserModel.aggregate([
 		{ $match: findOptions },
