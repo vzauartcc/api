@@ -313,7 +313,9 @@ router.patch(
 	'/:cid/rating',
 	internalAuth,
 	async (req: Request, res: Response, next: NextFunction) => {
-		if (!req.body.rating) {
+		const rating = req.body.rating;
+
+		if (typeof rating !== 'number' || !Number.isInteger(rating) || rating < 0 || rating > 12) {
 			throwBadRequestException('Invalid Rating');
 		}
 
@@ -334,8 +336,8 @@ router.patch(
 				throwNotFoundException('Controller not found');
 			}
 
-			if (user.rating !== req.body.rating) {
-				user.rating = req.body.rating;
+			if (user.rating !== rating) {
+				user.rating = rating;
 
 				const certDates = grantCerts(user.rating, user.certificationDate);
 
@@ -348,7 +350,7 @@ router.patch(
 				await DossierModel.create({
 					by: -1,
 					affected: req.params['cid'],
-					action: `%a was set as Rating ${req.body.rating} by an external service.`,
+					action: `%a was set as Rating ${rating} by an external service.`,
 					actionType: ACTION_TYPE.SET_RATING,
 				});
 
@@ -609,10 +611,13 @@ router.patch(
 			if (
 				!req.params['cid'] ||
 				req.params['cid'] === 'undefined' ||
-				isNaN(Number(req.params['cid'])) ||
-				!Object.hasOwn(req.body, 'member')
+				isNaN(Number(req.params['cid']))
 			) {
 				throwBadRequestException('Invalid CID');
+			}
+
+			if (typeof req.body.member !== 'boolean') {
+				throwBadRequestException('member must be a boolean');
 			}
 
 			const user = await UserModel.findOne({ cid: req.params['cid'] })
@@ -623,7 +628,7 @@ router.patch(
 				throwNotFoundException('User not found');
 			}
 
-			const isMember = req.body.member === true;
+			const isMember = req.body.member;
 
 			if (isMember) {
 				if (!Object.hasOwn(req.body, 'joinDate')) {
@@ -673,9 +678,11 @@ router.patch(
 				user.joinDate = null;
 				user.removalDate = new Date();
 				user.oi = '';
+				user.vis = false;
+				user.set('homeFacility', undefined);
 			}
 
-			user.member = req.body.member;
+			user.member = isMember;
 
 			await user.save();
 
@@ -714,6 +721,10 @@ router.patch(
 				throwBadRequestException('Invalid CID');
 			}
 
+			if (typeof req.body.vis !== 'boolean') {
+				throwBadRequestException('vis must be a boolean');
+			}
+
 			const user = await UserModel.findOne({ cid: req.params['cid'] })
 				.cache('10 minutes', `user-${req.params['cid']}`)
 				.exec();
@@ -723,9 +734,9 @@ router.patch(
 			}
 
 			user.vis = req.body.vis;
-			user.member = req.body.vis;
 
 			if (req.body.vis === true) {
+				user.member = true;
 				user.homeFacility = req.body.homeFacility;
 
 				const userOi = await checkOI(user);
@@ -750,7 +761,11 @@ router.patch(
 					},
 				});
 			} else {
-				delete user.homeFacility;
+				user.set('homeFacility', undefined);
+
+				if (user.member !== true) {
+					user.oi = '';
+				}
 			}
 
 			await user.save();
