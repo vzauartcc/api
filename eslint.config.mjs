@@ -1,11 +1,8 @@
 import { defineConfig } from 'eslint/config';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
-import eslintConfigPrettier from 'eslint-config-prettier';
 
 const recommended = tseslint.configs.recommended;
-
-const prettier = eslintConfigPrettier;
 
 export default defineConfig([
 	{
@@ -97,5 +94,4 @@ export default defineConfig([
 			'@typescript-eslint/no-explicit-any': 'off',
 		},
 	},
-	prettier,
 ]);

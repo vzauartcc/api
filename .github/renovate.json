@@ -91,7 +91,7 @@
 			"matchPackageNames": [
 				"/^@types//",
 				"/eslint/",
-				"/prettier/",
+				"/oxfmt/",
 				"/typescript/",
 				"/ts-node/",
 				"/globals/",

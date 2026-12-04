@@ -38,7 +38,7 @@ docker-compose.yml
 .eslintignore
 .eslintrc.json
 eslint.config.mjs
-.prettierrc.json
+.oxfmtrc.json
 
 # Project Files
 README.md

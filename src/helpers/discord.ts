@@ -302,7 +302,8 @@ async function imageUrlToDataUri(url?: string): Promise<string> {
 	}
 
 	const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() as
-		string | undefined;
+		| string
+		| undefined;
 
 	const supportedTypes = ['image/png', 'image/jpeg', 'image/gif'];
 
