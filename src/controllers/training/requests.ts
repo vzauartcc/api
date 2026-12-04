@@ -2,6 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
+	throwConflictException,
 	throwForbiddenException,
 	throwNotFoundException,
 	throwTooManyRequestsException,
@@ -234,19 +235,43 @@ router.post(
 				throwBadRequestException('End time must be greater than start time');
 			}
 
-			const request = await TrainingRequestModel.findByIdAndUpdate(req.params['id'], {
-				instructorCid: req.user.cid,
-				startTime: req.body.startTime,
-				endTime: req.body.endTime,
-			})
+			const request = await TrainingRequestModel.findOneAndUpdate(
+				{
+					_id: req.params['id'],
+					instructorCid: null,
+					deleted: false,
+				},
+				{
+					$set: {
+						instructorCid: req.user.cid,
+						startTime: req.body.startTime,
+						endTime: req.body.endTime,
+					},
+				},
+				{ new: true },
+			)
 				.lean()
 				.exec();
 
-			await getCacheInstance().clear('open-requests');
-
 			if (!request) {
-				throwNotFoundException('Training Request Not Found');
+				// Distinguish "gone" from "someone else took it" for the error path only.
+				const existing = await TrainingRequestModel.findOne({
+					_id: req.params['id'],
+					deleted: false,
+				})
+					.select('instructorCid')
+					.lean()
+					.exec();
+
+				if (!existing) {
+					throwNotFoundException('Training Request Not Found');
+				}
+
+				throwConflictException('Training Request Already Taken');
 			}
+
+			await getCacheInstance().clear('open-requests');
+			await clearCachePrefix(`training-requests-${request.studentCid}`);
 
 			const session = await TrainingSessionModel.create({
 				studentCid: request.studentCid,
