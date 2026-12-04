@@ -21,7 +21,11 @@ import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { userOrInternal } from '../../middleware/auth.js';
 import internalAuth from '../../middleware/internalAuth.js';
-import getUser, { deleteAuthCookie, type UserPayload } from '../../middleware/user.js';
+import getUser, {
+	authCookieOptions,
+	deleteAuthCookie,
+	type UserPayload,
+} from '../../middleware/user.js';
 import oAuth from '../../middleware/vatsim.js';
 import { ControllerHoursModel } from '../../models/controllerHours.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -134,14 +138,14 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 			.exec();
 
 		if (!user) {
-			deleteAuthCookie(res);
+			deleteAuthCookie(req, res);
 
 			throwNotFoundException('User Not Found');
 		}
 
 		return res.status(status.OK).json(user);
 	} catch (e) {
-		deleteAuthCookie(res);
+		deleteAuthCookie(req, res);
 
 		return next(e);
 	}
@@ -269,12 +273,7 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 
 		const cookie = zau.isProd ? 'token' : 'dev-token';
 
-		res.cookie(cookie, apiToken, {
-			httpOnly: true,
-			maxAge: 2592000000,
-			sameSite: true,
-			domain: process.env['DOMAIN'],
-		}); // Expires in 30 days
+		res.cookie(cookie, apiToken, { ...authCookieOptions(req), maxAge: 2592000000 }); // Expires in 30 days
 
 		return res.status(status.OK).json();
 	} catch (e) {
@@ -290,7 +289,7 @@ router.get('/logout', getUser, async (req: Request, res: Response, next: NextFun
 			throwUnauthorizedException('Not Logged In');
 		}
 
-		deleteAuthCookie(res);
+		deleteAuthCookie(req, res);
 
 		return res.status(status.OK).json();
 	} catch (e) {

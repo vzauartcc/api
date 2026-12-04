@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/node';
-import type { NextFunction, Request, Response } from 'express';
+import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import zau from '../helpers/zau.js';
 import type { IUser } from '../models/user.js';
@@ -12,9 +12,20 @@ export interface UserPayload {
 	exp: number;
 }
 
+// Set and clear must use identical attributes, or the browser keeps the cookie.
+export function authCookieOptions(req: Request): CookieOptions {
+	return {
+		httpOnly: true,
+		secure: req.secure,
+		sameSite: 'lax',
+		domain: process.env['DOMAIN'],
+		path: '/',
+	};
+}
+
 export default async function (req: Request, res: Response, next: NextFunction) {
 	if (!(await isUserValid(req))) {
-		deleteAuthCookie(res);
+		deleteAuthCookie(req, res);
 		setupSentry(req);
 
 		return res.status(status.FORBIDDEN).json();
@@ -82,12 +93,7 @@ export async function isUserValid(req: Request) {
 	}
 }
 
-export function deleteAuthCookie(res: Response) {
+export function deleteAuthCookie(req: Request, res: Response) {
 	const cookie = zau.isProd ? 'token' : 'dev-token';
-	res.cookie(cookie, '', {
-		httpOnly: true,
-		maxAge: 0,
-		sameSite: true,
-		domain: process.env['DOMAIN'],
-	});
+	res.cookie(cookie, '', { ...authCookieOptions(req), maxAge: 0 });
 }
