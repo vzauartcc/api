@@ -115,7 +115,7 @@ router.post(
 				}
 			}
 
-			SoloEndorsementModel.create({
+			const solo = await SoloEndorsementModel.create({
 				studentCid: student.cid,
 				instructorCid: req.user.cid,
 				position: req.body.position,
@@ -125,17 +125,17 @@ router.post(
 
 			await getCacheInstance().clear('solos');
 
-			NotificationModel.create({
-				recipient: req.body.student,
+			await NotificationModel.create({
+				recipient: solo.studentCid,
 				read: false,
 				title: 'Solo Endorsement Issued',
-				content: `You have been issued a solo endorsement for <b>${req.body.position}</b> by <b>${req.user.name}</b>. It will expire on ${DateTime.fromJSDate(endDate).toUTC().toFormat(zau.DATE_FORMAT)}`,
+				content: `You have been issued a solo endorsement for <b>${solo.position}</b> by <b>${req.user.name}</b>. It will expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 			});
 
-			DossierModel.create({
+			await DossierModel.create({
 				by: req.user.cid,
-				affected: req.body.student,
-				action: `%b issued a solo endorsement for %a to work ${req.body.position} until ${DateTime.fromJSDate(endDate).toUTC().toFormat(zau.DATE_FORMAT)}`,
+				affected: solo.studentCid,
+				action: `%b issued a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 				actionType: ACTION_TYPE.CREATE_SOLO_ENDORSEMENT,
 			});
 
@@ -195,16 +195,17 @@ router.patch(
 				);
 			}
 
-			solo.expires = newEndDate;
-
-			let e = '';
-
 			if (zau.isProd) {
 				if (solo.vatusaId !== 0) {
 					try {
 						await vatusaApi.delete(`/solo?id=${solo.vatusaId}`);
-					} catch (_err) {
-						// Do nothing, we don't care about this error.
+					} catch (err) {
+						// The old endorsement is replaced by the POST below, so a failed delete is not fatal.
+						console.error('error deleting vatusa solo during extension', {
+							id: solo.id,
+							vatusaId: solo.vatusaId,
+							err,
+						});
 					}
 				}
 
@@ -214,37 +215,41 @@ router.patch(
 						position: solo.position,
 						expDate: DateTime.fromJSDate(newEndDate).toUTC().toFormat('yyyy-MM-dd'),
 					});
-					solo.vatusaId = 0; // VATUSA does not return any data during creation.
 				} catch (err) {
-					e += `\n${err}`;
+					// Local record stays at its old expiry so the extension can be retried.
+					console.error('error extending vatusa solo', {
+						id: solo.id,
+						vatusaId: solo.vatusaId,
+						err,
+					});
+
+					throwInternalServerErrorException(
+						'Error updating VATUSA, manually check VATUSA and verify.',
+					);
 				}
+
+				solo.vatusaId = 0; // VATUSA does not return any data during creation.
 			}
 
-			DossierModel.create({
-				by: req.user.cid,
-				affected: solo.studentCid,
-				action: `%b extended a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
-				actionType: ACTION_TYPE.EXTEND_SOLO_ENDORSEMENT,
-			});
-
-			NotificationModel.create({
-				recipient: solo.studentCid,
-				read: false,
-				title: 'Solo Endorsement Extended',
-				content: `You have been issued a solo endorsement for <b>${solo.position}</b> has been extended and will now expire on ${DateTime.fromJSDate(newEndDate).toUTC().toFormat(zau.DATE_FORMAT)}`,
-			});
+			solo.expires = newEndDate;
 
 			await solo.save();
 
 			await clearCachePrefix('solo');
 
-			if (e !== '') {
-				console.error('error extending vatusa solo', e);
+			await NotificationModel.create({
+				recipient: solo.studentCid,
+				read: false,
+				title: 'Solo Endorsement Extended',
+				content: `You have been issued a solo endorsement for <b>${solo.position}</b> has been extended and will now expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
+			});
 
-				return res
-					.status(status.INTERNAL_SERVER_ERROR)
-					.json('Error updating VATUSA, manually check VATUSA and verify.');
-			}
+			await DossierModel.create({
+				by: req.user.cid,
+				affected: solo.studentCid,
+				action: `%b extended a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
+				actionType: ACTION_TYPE.EXTEND_SOLO_ENDORSEMENT,
+			});
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -273,26 +278,33 @@ router.delete(
 				throwNotFoundException('Solo Endorsement Not Found');
 			}
 
-			await solo.delete();
-
-			await clearCachePrefix('solo');
-
-			DossierModel.create({
-				by: req.user.cid,
-				affected: req.body.student,
-				action: `%b deleted a solo endorsement for %a to work ${req.body.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
-				actionType: ACTION_TYPE.DELETE_SOLO_ENDORSEMENT,
-			});
-
-			if (zau.isProd) {
+			// Remote first: a VATUSA failure leaves the local record intact and retryable.
+			if (zau.isProd && solo.vatusaId) {
 				try {
 					await vatusaApi.delete(`/solo?id=${solo.vatusaId}`);
-				} catch (_err) {
+				} catch (err) {
+					console.error('VATUSA solo delete failed', {
+						id: solo.id,
+						vatusaId: solo.vatusaId,
+						err,
+					});
+
 					throwInternalServerErrorException(
 						'Error deleting from VATUSA, manually check and verify on VATUSA',
 					);
 				}
 			}
+
+			await solo.delete();
+
+			await clearCachePrefix('solo');
+
+			await DossierModel.create({
+				by: req.user.cid,
+				affected: solo.studentCid,
+				action: `%b deleted a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
+				actionType: ACTION_TYPE.DELETE_SOLO_ENDORSEMENT,
+			});
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {
