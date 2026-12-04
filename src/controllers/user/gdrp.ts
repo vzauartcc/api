@@ -346,7 +346,7 @@ router.delete(
 				{
 					$pull: {
 						signups: {
-							cid: req.user.cid,
+							cid: user.cid,
 						},
 					},
 				},
