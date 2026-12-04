@@ -187,7 +187,7 @@ router.post(
 				actionType: ACTION_TYPE.MANUAL_WAITLIST_SIGNUP,
 			});
 
-			clearCachePrefix('waitlist');
+			await clearCachePrefix('waitlist');
 
 			if (student?.discord) {
 				if (Number(req.body.instructor) > 0) {
@@ -200,7 +200,7 @@ router.post(
 						}),
 					);
 				}
-			} else {
+			} else if (Number(req.body.instructor) > 0) {
 				await discord.sendMessage('1107470185218199562', {
 					content: `<@&1215950778120933467> ${student.name}'s Discord account is not linked. Automatic training roles not applied.`,
 				});
@@ -281,38 +281,39 @@ router.patch(
 			});
 
 			const student = waitlist.student as IUser;
+			const instructorChanged = Number(oldInstructor) !== Number(waitlist.instructorCid);
 
 			if (student?.discord) {
-				if (Number(oldInstructor) === waitlist.instructorCid) return;
+				if (instructorChanged) {
+					if (Number(oldInstructor) > 0) {
+						await req.app.redis.lpush(
+							'dbot:student_assignment',
+							JSON.stringify({
+								studentId: student.discord,
+								instructorCid: Number(oldInstructor),
+								added: false,
+							}),
+						);
+					}
 
-				if (Number(oldInstructor) > 0) {
-					await req.app.redis.lpush(
-						'dbot:student_assignment',
-						JSON.stringify({
-							studentId: student.discord,
-							instructorCid: Number(oldInstructor),
-							added: false,
-						}),
-					);
+					if (Number(waitlist.instructorCid) > 0) {
+						await req.app.redis.lpush(
+							'dbot:student_assignment',
+							JSON.stringify({
+								studentId: student.discord,
+								instructorCid: Number(waitlist.instructorCid),
+								added: true,
+							}),
+						);
+					}
 				}
-
-				if (waitlist.instructorCid > 0) {
-					await req.app.redis.lpush(
-						'dbot:student_assignment',
-						JSON.stringify({
-							studentId: student.discord,
-							instructorCid: waitlist.instructorCid,
-							added: true,
-						}),
-					);
-				}
-			} else {
+			} else if (instructorChanged) {
 				await discord.sendMessage('1107470185218199562', {
 					content: `<@&1215950778120933467> ${student.name}'s Discord account is not linked. Automatic training roles not applied.`,
 				});
 			}
 
-			clearCachePrefix('waitlist');
+			await clearCachePrefix('waitlist');
 
 			return res.status(status.OK).json();
 		} catch (e) {
