@@ -1,5 +1,7 @@
 import axios from 'axios';
 import type { NextFunction, Request, Response } from 'express';
+import { throwBadRequestException, throwForbiddenException } from '../helpers/errors.js';
+import { consumeOAuthState, OAUTH_BROWSER_COOKIE } from '../helpers/oauth.js';
 import status from '../types/status.js';
 
 export default async function (req: Request, res: Response, next: NextFunction) {
@@ -55,6 +57,24 @@ export default async function (req: Request, res: Response, next: NextFunction) 
 	params.append('client_secret', clientSecret);
 
 	try {
+		const oauthState = await consumeOAuthState(req.app.redis, req.body.state, 'vatsim');
+
+		if (!oauthState) {
+			throwBadRequestException('Login session expired or invalid. Please try logging in again.');
+		}
+
+		const browserId = req.cookies[OAUTH_BROWSER_COOKIE];
+
+		if (
+			!oauthState.browserId ||
+			typeof browserId !== 'string' ||
+			browserId !== oauthState.browserId
+		) {
+			throwForbiddenException('Login session does not match this browser. Please try again.');
+		}
+
+		params.append('code_verifier', oauthState.verifier);
+
 		const response = await axios.post(vatsimOauthEndpoint, params);
 		req.oauth = response.data;
 		return next();

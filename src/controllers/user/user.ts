@@ -11,6 +11,11 @@ import {
 	throwUnauthorizedException,
 } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import {
+	issueOAuthState,
+	OAUTH_BROWSER_COOKIE,
+	OAUTH_STATE_TTL_SECONDS,
+} from '../../helpers/oauth.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { userOrInternal } from '../../middleware/auth.js';
@@ -166,6 +171,30 @@ router.post('/idsToken', getUser, async (req: Request, res: Response, next: Next
 });
 
 //#region Login/Logout
+router.get('/login/state', async (req: Request, res: Response, next: NextFunction) => {
+	try {
+		let browserId = req.cookies[OAUTH_BROWSER_COOKIE];
+
+		if (typeof browserId !== 'string' || browserId.length === 0) {
+			browserId = randomUUID();
+		}
+
+		const issued = await issueOAuthState(req.app.redis, { flow: 'vatsim', browserId });
+
+		res.cookie(OAUTH_BROWSER_COOKIE, browserId, {
+			httpOnly: true,
+			maxAge: OAUTH_STATE_TTL_SECONDS * 1000,
+			sameSite: 'lax',
+			secure: zau.isProd,
+			domain: process.env['DOMAIN'],
+		});
+
+		return res.status(status.OK).json(issued);
+	} catch (e) {
+		return next(e);
+	}
+});
+
 // Endpoint to preform user login, uses oAuth middleware to retrieve an access token
 router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunction) => {
 	try {
