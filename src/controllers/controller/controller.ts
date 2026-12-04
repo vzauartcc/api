@@ -851,28 +851,72 @@ router.put(
 
 			const { oi, roles, certs } = req.body;
 
+			const oldRoles = [...(user.roleCodes ?? [])];
+			const oldCertCodes = [...(user.certCodes ?? [])];
+			const oldOi = user.oi ?? '';
+
+			const formatCodes = (codes: string[]) =>
+				codes.length ? [...codes].sort().join(', ') : 'none';
+			const sameCodes = (a: string[], b: string[]) =>
+				a.length === b.length && formatCodes(a) === formatCodes(b);
+
 			// Handle certifications (certCodes and certificationDate)
-			const existingCertMap = new Map(user.certificationDate.map((cert) => [cert.code, cert]));
-			const updatedCertificationDate: ICertificationDate[] = [];
+			if (certs === undefined || certs === null) {
+				throwBadRequestException('Certifications are required');
+			}
 
-			certs.forEach((code: string) => {
-				if (existingCertMap.has(code)) {
-					// Keep the existing gainedDate if certification already exists
-					updatedCertificationDate.push({
-						code,
-						gainedDate: existingCertMap.get(code)!.gainedDate,
-					});
-				} else {
-					// If it's a new certification, add with today's date
-					updatedCertificationDate.push({
-						code,
-						gainedDate: new Date(), // Assign current date as gainedDate
-					});
+			if (!Array.isArray(certs)) {
+				throwBadRequestException('Certifications must be an array');
+			}
+
+			const knownCerts = await CertificationModel.find({})
+				.lean()
+				.cache('10 minutes', 'certifications')
+				.exec();
+			const knownCertCodes = new Set(knownCerts.map((cert) => cert.code));
+
+			const requestedCerts = [...new Set<string>(certs)];
+
+			for (const code of requestedCerts) {
+				if (typeof code !== 'string' || !knownCertCodes.has(code)) {
+					throwBadRequestException(`Unknown certification: ${code}`);
 				}
-			});
+			}
 
-			if (oi) {
-				user.oi = oi;
+			const existingCertMap = new Map(
+				(user.certificationDate ?? []).map((cert) => [cert.code, cert]),
+			);
+
+			const updatedCertificationDate: ICertificationDate[] = requestedCerts.map((code) => ({
+				code,
+				// Keep the existing gainedDate if the certification already exists
+				gainedDate: existingCertMap.get(code)?.gainedDate ?? new Date(),
+			}));
+
+			if (oi !== undefined && oi !== null && `${oi}`.length > 0) {
+				const nextOi = `${oi}`.trim().toUpperCase();
+
+				if (!/^[A-Z]{2}$/.test(nextOi)) {
+					throwBadRequestException('Operating initials must be exactly two letters');
+				}
+
+				const oiOwner = await UserModel.findOne({
+					oi: nextOi,
+					cid: { $ne: user.cid },
+					deletedAt: null,
+					member: true,
+				})
+					.select('cid')
+					.lean()
+					.exec();
+
+				if (oiOwner) {
+					throwConflictException(
+						`Operating initials ${nextOi} are already assigned to CID ${oiOwner.cid}`,
+					);
+				}
+
+				user.oi = nextOi;
 			}
 
 			user.roleCodes = roles || [];
@@ -883,10 +927,23 @@ router.put(
 			clearUserCache(user.cid);
 			await getCacheInstance().clear('operating-initials');
 
+			const changes: string[] = [];
+
+			if (!sameCodes(oldRoles, user.roleCodes)) {
+				changes.push(`roles ${formatCodes(oldRoles)} → ${formatCodes(user.roleCodes)}`);
+			}
+
+			if (!sameCodes(oldCertCodes, user.certCodes ?? [])) {
+				changes.push(`certs ${formatCodes(oldCertCodes)} → ${formatCodes(user.certCodes ?? [])}`);
+			}
+			if (oldOi !== (user.oi ?? '')) {
+				changes.push(`operating initials ${oldOi || 'none'} → ${user.oi || 'none'}`);
+			}
+
 			await DossierModel.create({
 				by: req.user.cid,
 				affected: req.params['cid'],
-				action: `%a was updated by %b.`,
+				action: `%a was updated by %b.${changes.length ? ` ${changes.join('; ')}.` : ''}`,
 				actionType: ACTION_TYPE.UPDATE_USER,
 			});
 
@@ -897,7 +954,7 @@ router.put(
 
 			await TrainingWaitlistModel.deleteMany({
 				studentCid: user.cid,
-				certCode: { $in: updatedCertificationDate.map((c) => c.code) },
+				certCode: { $in: user.certCodes ?? [] },
 			}).exec();
 
 			clearCachePrefix('waitlist');
