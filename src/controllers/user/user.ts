@@ -153,10 +153,6 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 
 router.post('/idsToken', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.cookies['token']) {
-			throwUnauthorizedException('Not Logged In');
-		}
-
 		const idsToken = randomUUID();
 		req.user.idsToken = idsToken;
 
