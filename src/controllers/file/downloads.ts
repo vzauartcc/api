@@ -59,8 +59,7 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
 
 		if (
 			(download.category === 'ins' || download.category === 'insguides') &&
-			req.user &&
-			!req.user.isTrainingStaff
+			(!req.user || !req.user.isTrainingStaff)
 		) {
 			throwForbiddenException('You are not authorized to access this');
 		}
