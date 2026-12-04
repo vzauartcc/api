@@ -6,6 +6,7 @@ import {
 	throwInternalServerErrorException,
 	throwUnauthorizedException,
 } from '../../helpers/errors.js';
+import { consumeOAuthState, issueOAuthState } from '../../helpers/oauth.js';
 import zau from '../../helpers/zau.js';
 import getUser from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -26,6 +27,16 @@ router.get('/user', getUser, async (req: Request, res: Response, next: NextFunct
 	}
 });
 
+router.get('/state', getUser, async (req: Request, res: Response, next: NextFunction) => {
+	try {
+		const issued = await issueOAuthState(req.app.redis, { flow: 'discord', cid: req.user.cid });
+
+		return res.status(status.OK).json(issued);
+	} catch (e) {
+		return next(e);
+	}
+});
+
 router.post('/info', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		if (
@@ -36,9 +47,19 @@ router.post('/info', getUser, async (req: Request, res: Response, next: NextFunc
 			throwInternalServerErrorException('Internal Server Error');
 		}
 
-		const { code } = req.body;
+		const { code, state } = req.body;
 		if (!code) {
 			throwBadRequestException('Invalid request');
+		}
+
+		const oauthState = await consumeOAuthState(req.app.redis, state, 'discord');
+
+		if (!oauthState) {
+			throwBadRequestException('Discord link expired or invalid. Please try again.');
+		}
+
+		if (oauthState.cid !== req.user.cid) {
+			throwForbiddenException('Discord link does not match this user.');
 		}
 
 		const user = await UserModel.findOne({ cid: req.user.cid }).exec();
@@ -53,6 +74,7 @@ router.post('/info', getUser, async (req: Request, res: Response, next: NextFunc
 			redirectUri: process.env['DISCORD_REDIRECT_URI'],
 			grantType: 'authorization_code',
 			code,
+			codeVerifier: oauthState.verifier,
 			scope: 'identify',
 		});
 
@@ -132,6 +154,7 @@ interface DiscordOptions {
 	scope: string | string[];
 	redirectUri: string;
 	code: string;
+	codeVerifier?: string;
 }
 
 interface DiscordToken {
@@ -148,6 +171,7 @@ async function requestToken(options = {} as DiscordOptions): Promise<DiscordToke
 		client_secret: string;
 		grant_type: string | undefined;
 		code: string | undefined;
+		code_verifier: string | undefined;
 		refresh_token: string | undefined;
 		redirect_uri: string;
 		scope: string | string[];
@@ -168,6 +192,7 @@ async function requestToken(options = {} as DiscordOptions): Promise<DiscordToke
 		client_secret: options.clientSecret,
 		grant_type: undefined,
 		code: undefined,
+		code_verifier: undefined,
 		refresh_token: undefined,
 		redirect_uri: options.redirectUri,
 		scope: options.scope instanceof Array ? options.scope.join(' ') : options.scope,
@@ -175,6 +200,7 @@ async function requestToken(options = {} as DiscordOptions): Promise<DiscordToke
 
 	if (options.grantType === 'authorization_code') {
 		obj.code = options.code;
+		obj.code_verifier = options.codeVerifier;
 		obj.grant_type = options.grantType;
 	} else if (options.grantType === 'refresh_token') {
 		obj.refresh_token = options.refreshToken;
