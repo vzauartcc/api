@@ -273,7 +273,7 @@ router.delete(
 			const cid = Number(req.params['cid']);
 
 			const signup = await EventModel.findOneAndUpdate(
-				{ url: req.params['slug'] },
+				{ url: req.params['slug'], deleted: false },
 				{
 					$pull: {
 						signups: {
@@ -292,7 +292,7 @@ router.delete(
 			}
 
 			await EventModel.updateOne(
-				{ url: req.params['slug'], 'positions.takenBy': cid },
+				{ url: req.params['slug'], deleted: false, 'positions.takenBy': cid },
 				{
 					$set: {
 						'positions.$[pos].takenBy': null,
@@ -404,7 +404,7 @@ router.patch(
 			const { position, cid } = req.body;
 
 			const eventData = await EventModel.findOneAndUpdate(
-				{ url: req.params['slug'], 'positions._id': position },
+				{ url: req.params['slug'], deleted: false, 'positions._id': position },
 				{
 					$set: {
 						'positions.$.takenBy': cid || null,
@@ -463,7 +463,9 @@ router.post(
 			const event = req.body.event;
 			const imageUrl = req.body.imageUrl;
 
-			const eventData = await EventModel.findOne({ bannerUrl: event }).lean().exec();
+			const eventData = await EventModel.findOne({ bannerUrl: event, deleted: false })
+				.lean()
+				.exec();
 
 			if (!eventData) {
 				throwNotFoundException('Event not found');
@@ -497,7 +499,7 @@ router.post(
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			const url = req.body.url;
-			const eventData = await EventModel.findOne({ url: url }).exec();
+			const eventData = await EventModel.findOne({ url: url, deleted: false }).exec();
 			if (!eventData) {
 				throwNotFoundException('Event Not Found');
 			}
@@ -594,7 +596,7 @@ router.post(
 						const data2 = (await res2.json()) as any;
 						if (data2 && data2.id) {
 							await EventModel.findOneAndUpdate(
-								{ url: url },
+								{ url: url, deleted: false },
 								{ $set: { discordId: String(data2.id) } },
 								{ returnOriginal: false },
 							).exec();
@@ -610,7 +612,7 @@ router.post(
 					}
 
 					await EventModel.findOneAndUpdate(
-						{ url: url },
+						{ url: url, deleted: false },
 						{ $set: { discordId: String(messageId) } },
 						{ returnOriginal: false },
 					).exec();
@@ -726,7 +728,10 @@ router.put(
 				throwBadRequestException('Invalid event slug');
 			}
 
-			const eventData = await EventModel.findOne({ url: req.params['slug'] })
+			const eventData = await EventModel.findOne({
+				url: req.params['slug'],
+				deleted: false,
+			})
 				.cache('1 minute', `event-${req.params['slug']}`)
 				.exec();
 			if (!eventData) {
@@ -901,7 +906,10 @@ router.delete(
 				throwBadRequestException('Invalid event slug');
 			}
 
-			const deleteEvent = await EventModel.findOne({ url: req.params['slug'] })
+			const deleteEvent = await EventModel.findOne({
+				url: req.params['slug'],
+				deleted: false,
+			})
 				.cache('1 minute', `event-${req.params['slug']}`)
 				.exec();
 
@@ -951,7 +959,7 @@ router.patch(
 			}
 
 			await EventModel.updateOne(
-				{ url: req.params['slug'] },
+				{ url: req.params['slug'], deleted: false },
 				{
 					$set: {
 						positions: req.body.assignment,
@@ -960,7 +968,10 @@ router.patch(
 				},
 			).exec();
 
-			const eventData = await EventModel.findOne({ url: req.params['slug'] }, 'name url signups')
+			const eventData = await EventModel.findOne(
+				{ url: req.params['slug'], deleted: false },
+				'name url signups',
+			)
 				.populate('signups.user', 'fname lname email cid')
 				.exec();
 			if (!eventData) {
@@ -1011,20 +1022,21 @@ router.put(
 				throwBadRequestException('Body required');
 			}
 
-			const event = await EventModel.updateOne(
-				{ url: req.params['slug'] },
+			const event = await EventModel.findOneAndUpdate(
+				{ url: req.params['slug'], deleted: false },
 				{
 					$set: {
 						open: !!req.body.open,
 					},
 				},
+				{ new: true },
 			).exec();
-
-			await clearCachePrefix('event');
 
 			if (!event) {
 				throwNotFoundException('Event Not Found');
 			}
+
+			await clearCachePrefix('event');
 
 			return res.status(status.OK).json();
 		} catch (e) {
