@@ -48,7 +48,9 @@ router.post('/request', getUser, async (req: Request, res: Response, next: NextF
 				'Your request has been received. We are gathering your data and will send the archive to your email address on file with VATSIM shortly.',
 		});
 
-		getGdrpData(req.user.cid);
+		void getGdrpData(req.user.cid).catch((err) => {
+			console.error('GDPR export failed', { cid: req.user.cid, err });
+		});
 	} catch (e) {
 		return next(e);
 	}
@@ -58,7 +60,7 @@ router.post(
 	'/request/:cid',
 	getUser,
 	isManagement,
-	async (req: Request, _res: Response, next: NextFunction) => {
+	async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			if (
 				!req.params['cid'] ||
@@ -69,7 +71,8 @@ router.post(
 				throwBadRequestException('Invalid CID');
 			}
 
-			getGdrpData(Number(req.params['cid']));
+			await getGdrpData(Number(req.params['cid']));
+			return res.status(status.OK).json({ message: 'Export generated and emailed.' });
 		} catch (e) {
 			return next(e);
 		}
@@ -81,6 +84,9 @@ async function getGdrpData(cid: number) {
 	if (!user) {
 		throwNotFoundException('User Not Found');
 	}
+
+	await UserModel.findOneAndUpdate({ cid: cid }, { $set: { lastGdrpRequest: new Date() } });
+	await clearUserCache(cid);
 
 	const absences = await AbsenceModel.find({ controller: cid }).lean().exec();
 	const hours = await ControllerHoursModel.find({ cid: cid }).lean().exec();
@@ -293,16 +299,12 @@ async function getGdrpData(cid: number) {
 		attachments: [{ filename, content: gzBuffer }],
 	});
 
-	await UserModel.findOneAndUpdate({ cid: cid }, { $set: { lastGdrpRequest: new Date() } });
-
 	await DossierModel.create({
 		affected: -1,
 		by: cid,
 		action: "%b generated a copy of their data under GDRP's Right to Access.",
 		actionType: ACTION_TYPE.REQUEST_GDRP_DATA,
 	});
-
-	clearUserCache(cid);
 }
 
 router.delete(
