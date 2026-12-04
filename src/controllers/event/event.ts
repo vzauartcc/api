@@ -724,61 +724,58 @@ router.put(
 
 			const computedPositions: IEventPositionData[] = [];
 
+			if (!Array.isArray(positions)) {
+				throwBadRequestException('Positions must be an array');
+			}
+
 			for (const pos of positions) {
-				const thePos = pos.match(/^([A-Z]{3})_(?:[A-Z0-9]{1,3}_)?([A-Z]{3})$/); // 🤮 so basically this extracts the first part and last part of a callsign.
-				if (['CTR'].includes(thePos[2])) {
+				const thePos =
+					typeof pos === 'string' ? pos.match(/^([A-Z]{3})_(?:[A-Z0-9]{1,3}_)?([A-Z]{3})$/) : null;
+				if (!thePos) {
+					throwBadRequestException(`Invalid position: ${String(pos)}`);
+				}
+
+				const facility = thePos[1]!;
+				const positionType = thePos[2]!;
+
+				if (positionType === 'CTR') {
 					computedPositions.push({
 						pos,
-						type: thePos[2],
+						type: positionType,
 						code: 'zau',
 					});
 				}
-				if (['APP', 'DEP'].includes(thePos[2])) {
+				if (['APP', 'DEP'].includes(positionType)) {
 					computedPositions.push({
 						pos,
-						type: thePos[2],
-						code: thePos[1] === 'ORD' ? 'ordapp' : 'app',
+						type: positionType,
+						code: ['CHI', 'ORD'].includes(facility) ? 'ordapp' : 'app',
 					});
 				}
-				if (['TWR'].includes(thePos[2])) {
+				if (positionType === 'TWR') {
 					computedPositions.push({
 						pos,
-						type: thePos[2],
-						code: thePos[1] === 'ORD' ? 'ordtwr' : 'twr',
+						type: positionType,
+						code: facility === 'ORD' ? 'ordtwr' : 'twr',
 					});
 				}
-				if (['GND', 'DEL'].includes(thePos[2])) {
+				if (['GND', 'DEL'].includes(positionType)) {
 					computedPositions.push({
 						pos,
-						type: thePos[2],
-						code: thePos[1] === 'ORD' ? 'ordgnd' : 'gnd',
+						type: positionType,
+						code: facility === 'ORD' ? 'ordgnd' : 'gnd',
 					});
 				}
 			}
 
-			if (eventData.positions.length > 0) {
-				const newPositions = [];
+			const previousAssignments = new Map(
+				eventData.positions.flatMap((p) => (p?.takenBy ? [[p.pos, p.takenBy] as const] : [])),
+			);
 
-				for (const position of computedPositions) {
-					newPositions.push(position);
-					for (let i = 0; i < eventData.positions.length; i++) {
-						if (!eventData.positions[i]) continue;
-
-						if (eventData.positions[i]!.pos === position.pos) {
-							if (eventData.positions[i]!.takenBy) {
-								const j = newPositions.indexOf(position);
-								if (j) {
-									newPositions[j]!.takenBy = eventData.positions[i]!.takenBy!;
-								}
-							}
-						}
-					}
-				}
-
-				eventData.positions = newPositions as IEventPosition[];
-			} else {
-				eventData.positions = computedPositions as IEventPosition[];
-			}
+			eventData.positions = computedPositions.map((position) => {
+				const takenBy = previousAssignments.get(position.pos);
+				return (takenBy ? { ...position, takenBy } : { ...position }) as IEventPosition;
+			});
 
 			let s3Url = '';
 			if (fileType) {
