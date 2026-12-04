@@ -32,7 +32,7 @@ router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextF
 			.populate('milestone', 'code name')
 			.sort({ startTime: 'asc' })
 			.lean()
-			.cache('10 minutes', 'training-requests')
+			.cache('10 minutes', `training-requests-${req.user.cid}`)
 			.exec();
 
 		return res.status(status.OK).json(upcoming);
@@ -94,7 +94,7 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 			milestoneCode: req.body.milestone,
 			remarks: req.body.remarks,
 		});
-		await getCacheInstance().clear('training-requests');
+		await clearCachePrefix(`training-requests-${req.user.cid}`);
 
 		const student = await UserModel.findOne({ cid: req.user.cid })
 			.select('fname lname')
@@ -331,9 +331,11 @@ router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFun
 			throwForbiddenException('You are not authorized to delete this training request');
 		}
 
+		const { studentCid } = request;
+
 		await request.delete();
 		await getCacheInstance().clear('open-requests');
-		await getCacheInstance().clear('training-requests');
+		await clearCachePrefix(`training-requests-${studentCid}`);
 		await getCacheInstance().clear(`request-${req.params['id']}`);
 
 		if (isSelf) {
