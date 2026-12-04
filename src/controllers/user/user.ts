@@ -406,7 +406,15 @@ router.delete(
 				throwBadRequestException('Invalid ID');
 			}
 
-			await NotificationModel.deleteOne({ _id: req.params['id'] }).exec();
+			const deleted = await NotificationModel.deleteOne({
+				_id: req.params['id'],
+				recipient: req.user.cid,
+			}).exec();
+
+			if (deleted.deletedCount === 0) {
+				throwNotFoundException('Notification Not Found');
+			}
+
 			await clearCachePrefix(`notifications-${req.user.cid}`);
 
 			return res.sendStatus(status.NO_CONTENT);
@@ -421,12 +429,22 @@ router.put(
 	getUser,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
+			if (
+				!req.params['id'] ||
+				req.params['id'] === 'undefined' ||
+				!isValidObjectId(req.params['id'])
+			) {
 				throwBadRequestException('Invalid ID');
 			}
-			await NotificationModel.findByIdAndUpdate(req.params['id'], {
-				read: true,
-			}).exec();
+
+			const updated = await NotificationModel.findOneAndUpdate(
+				{ _id: req.params['id'], recipient: req.user.cid },
+				{ read: true },
+			).exec();
+
+			if (!updated) {
+				throwNotFoundException('Notification Not Found');
+			}
 
 			await clearCachePrefix(`notifications-${req.user.cid}`);
 
