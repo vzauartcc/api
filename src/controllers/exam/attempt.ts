@@ -353,16 +353,16 @@ export async function submitExam(attempt: IExamAttempt, timedOut: boolean) {
 
 		const question = questions.find((q) => q.id === response.questionId.toString());
 		if (!question) {
-			return { ...response, _isCorrect: false };
+			return { ...response, isCorrect: false };
 		}
 
-		const correctOptions = question.options
-			.filter((x) => x.isCorrect === true)
-			.map((x) => x._id) as Types.ObjectId[];
-
-		const isCorrect = correctOptions.every((x: Types.ObjectId) =>
-			response.selectedOptions.some((y) => y.equals(x)),
+		const correctIds = new Set(
+			question.options.filter((o) => o.isCorrect === true).map((o) => o._id.toString()),
 		);
+		const selectedIds = new Set(response.selectedOptions.map((id) => id.toString()));
+
+		const isCorrect =
+			correctIds.size === selectedIds.size && [...correctIds].every((id) => selectedIds.has(id));
 		if (isCorrect) correctAnswers++;
 
 		return { ...response, isCorrect };
