@@ -238,40 +238,43 @@ router.delete(
 			) {
 				throwBadRequestException('Invalid CID');
 			}
+			const cid = Number(req.params['cid']);
+
 			const signup = await EventModel.findOneAndUpdate(
 				{ url: req.params['slug'] },
 				{
 					$pull: {
 						signups: {
-							cid: req.params['cid'],
+							cid: cid,
 						},
 					},
 				},
 			).exec();
 
-			await getCacheInstance().clear(`event-${req.params['slug']}`);
-			await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
-
 			if (!signup) {
+				throwNotFoundException('Event Not Found');
+			}
+
+			if (!signup.signups.some((s) => s.cid === cid)) {
 				throwNotFoundException('Signup Not Found');
 			}
 
-			for (const position of signup.positions) {
-				if (position.takenBy === req.user.cid) {
-					await EventModel.findOneAndUpdate(
-						{ url: req.params['slug'], 'positions.takenBy': req.user.cid },
-						{
-							$set: {
-								'positions.$.takenBy': null,
-							},
-						},
-					).exec();
-				}
-			}
+			await EventModel.updateOne(
+				{ url: req.params['slug'], 'positions.takenBy': cid },
+				{
+					$set: {
+						'positions.$[pos].takenBy': null,
+					},
+				},
+				{ arrayFilters: [{ 'pos.takenBy': cid }] },
+			).exec();
+
+			await getCacheInstance().clear(`event-${req.params['slug']}`);
+			await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
 
 			await DossierModel.create({
 				by: req.user.cid,
-				affected: req.params['cid'],
+				affected: cid,
 				action: `%b manually deleted the event signup for %a for the event *${signup.name}*.`,
 				actionType: ACTION_TYPE.MANUAL_DELETE_EVENT_SIGNUP,
 			});
