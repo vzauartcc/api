@@ -623,7 +623,9 @@ router.patch(
 				throwNotFoundException('User not found');
 			}
 
-			if (req.body.member === true) {
+			const isMember = req.body.member === true;
+
+			if (isMember) {
 				if (!Object.hasOwn(req.body, 'joinDate')) {
 					throwBadRequestException('Invalid joinDate');
 				}
@@ -642,6 +644,21 @@ router.patch(
 
 				user.certCodes = certDates.map((c) => c.code);
 				user.certificationDate = certDates;
+
+				sendMail({
+					to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
+					subject: `New ${user.vis ? 'Visitor' : 'Member'}: ${user.name} | Chicago ARTCC`,
+					template: 'newController',
+					context: {
+						name: `${user.name}`,
+						email: user.email,
+						cid: user.cid,
+						rating: zau.ratingsShort[user.rating],
+						vis: user.vis,
+						type: user.vis ? 'visitor' : 'member',
+						home: user.homeFacility ?? '',
+					},
+				});
 			} else {
 				if (user.joinDate) {
 					user.history.push({
@@ -665,27 +682,10 @@ router.patch(
 			clearUserCache(user.cid);
 			await getCacheInstance().clear('operating-initials');
 
-			if (req.body.member || req.body.vis) {
-				sendMail({
-					to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
-					subject: `New ${user.vis ? 'Visitor' : 'Member'}: ${user.name} | Chicago ARTCC`,
-					template: 'newController',
-					context: {
-						name: `${user.name}`,
-						email: user.email,
-						cid: user.cid,
-						rating: zau.ratingsShort[user.rating],
-						vis: user.vis,
-						type: user.vis ? 'visitor' : 'member',
-						home: user.homeFacility ?? '',
-					},
-				});
-			}
-
 			await DossierModel.create({
 				by: -1,
 				affected: req.params['cid'],
-				action: `%a was ${req.body.member ? 'added to' : 'removed from'} the roster by an external service.`,
+				action: `%a was ${isMember ? 'added to' : 'removed from'} the roster by an external service.`,
 				actionType: ACTION_TYPE.SET_MEMBERSHIP,
 			});
 
@@ -723,6 +723,7 @@ router.patch(
 			}
 
 			user.vis = req.body.vis;
+			user.member = req.body.vis;
 
 			if (req.body.vis === true) {
 				user.homeFacility = req.body.homeFacility;
@@ -733,6 +734,21 @@ router.patch(
 				}
 
 				user.oi = userOi;
+
+				sendMail({
+					to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
+					subject: `New Visitor: ${user.name} | Chicago ARTCC`,
+					template: 'newController',
+					context: {
+						name: `${user.name}`,
+						email: user.email,
+						cid: user.cid,
+						rating: zau.ratingsShort[user.rating],
+						vis: true,
+						type: 'visitor',
+						home: user.homeFacility ?? '',
+					},
+				});
 			} else {
 				delete user.homeFacility;
 			}

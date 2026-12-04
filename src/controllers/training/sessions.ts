@@ -253,10 +253,7 @@ router.patch(
 			}
 
 			if (req.body.studentNotes !== undefined && req.body.studentNotes !== null) {
-				if (
-					typeof req.body.studentNotes !== 'string' ||
-					req.body.studentNotes.length > 10_000
-				) {
+				if (typeof req.body.studentNotes !== 'string' || req.body.studentNotes.length > 10_000) {
 					throwBadRequestException('Invalid Student Notes');
 				}
 
