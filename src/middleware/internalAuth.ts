@@ -1,5 +1,6 @@
 import * as Sentry from '@sentry/node';
 import { captureMessage } from '@sentry/node';
+import { timingSafeEqual } from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import type { IApplication } from '../types/CustomRequest.js';
@@ -7,8 +8,29 @@ import status from '../types/status.js';
 
 interface InternalAuthPayload {
 	sub: string;
-	iat: number;
-	exp: number;
+	iat?: number;
+	exp?: number;
+}
+
+const MAX_LIFESPAN_SECONDS = 60;
+const CLOCK_SKEW_SECONDS = 5;
+
+function rejectInternal(req: Request): false {
+	req.internal = false;
+	req.application = null as unknown as IApplication;
+
+	return false;
+}
+
+function safeEqual(a: string, b: string): boolean {
+	const bufA = Buffer.from(a);
+	const bufB = Buffer.from(b);
+
+	if (bufA.length !== bufB.length) {
+		return false;
+	}
+
+	return timingSafeEqual(bufA, bufB);
 }
 
 export default function (req: Request, res: Response, next: NextFunction) {
@@ -80,29 +102,41 @@ export function isJwtValid(req: Request): boolean {
 	}
 
 	try {
-		const decoded = jwt.verify(key, process.env['MICRO_ACCESS_KEY']) as InternalAuthPayload;
+		const decoded = jwt.verify(key, process.env['MICRO_ACCESS_KEY'], {
+			algorithms: ['HS256'],
+			clockTolerance: CLOCK_SKEW_SECONDS,
+		}) as InternalAuthPayload;
 
-		if (decoded.exp && decoded.iat) {
-			const lifespan = decoded.exp - decoded.iat;
-			const age = Math.floor(Date.now() / 1000) - decoded.iat;
+		if (typeof decoded.iat !== 'number' || typeof decoded.exp !== 'number') {
+			captureMessage('Internal JWT missing iat/exp');
 
-			if (lifespan > 60) {
-				captureMessage('Attempted access to an internal protected route with a short-lived key');
-				req.internal = false;
-				req.application = null as unknown as IApplication;
+			return rejectInternal(req);
+		}
 
-				return false;
-			}
+		const now = Math.floor(Date.now() / 1000);
 
-			if (age > 65) {
-				captureMessage(
-					'Attempted access to an internal protected route with a key that is too old',
-				);
-				req.internal = false;
-				req.application = null as unknown as IApplication;
+		if (decoded.iat > now + CLOCK_SKEW_SECONDS) {
+			captureMessage('Internal JWT issued in the future');
 
-				return false;
-			}
+			return rejectInternal(req);
+		}
+
+		if (decoded.exp < now - CLOCK_SKEW_SECONDS) {
+			captureMessage('Internal JWT has expired');
+
+			return rejectInternal(req);
+		}
+
+		if (decoded.exp - decoded.iat > MAX_LIFESPAN_SECONDS) {
+			captureMessage('Internal JWT lifespan exceeds the maximum allowed');
+
+			return rejectInternal(req);
+		}
+
+		if (decoded.exp - now > MAX_LIFESPAN_SECONDS + CLOCK_SKEW_SECONDS) {
+			captureMessage('Internal JWT remaining lifetime exceeds the maximum allowed');
+
+			return rejectInternal(req);
 		}
 
 		req.application = {
@@ -112,10 +146,7 @@ export function isJwtValid(req: Request): boolean {
 
 		return true;
 	} catch (_e) {
-		req.internal = false;
-		req.application = null as unknown as IApplication;
-
-		return false;
+		return rejectInternal(req);
 	}
 }
 
@@ -129,7 +160,7 @@ export function isKeyValid(req: Request): boolean {
 
 	const key = req.headers.authorization;
 
-	if (!key || key !== `Bearer ${process.env['MICRO_ACCESS_KEY']}`) {
+	if (!key || !safeEqual(key, `Bearer ${process.env['MICRO_ACCESS_KEY']}`)) {
 		captureMessage('Attempted access to an internal protected route');
 
 		req.internal = false;
