@@ -370,8 +370,21 @@ router.delete(
 
 			await ExamAttemptModel.deleteMany({ student: user.cid }).exec();
 
+			// Feedback *about* the erased user is destroyed outright (hard delete) per the erasure request.
 			await FeedbackModel.deleteMany({ controllerCid: user.cid }).exec();
-			await FeedbackModel.updateMany({ submitter: user.cid }, { $set: { submitter: -2 } }).exec();
+			// Feedback the user *submitted* is retained but stripped of every identifying field, not just the CID.
+			await FeedbackModel.updateMany(
+				{ submitter: user.cid },
+				{
+					$set: {
+						submitter: -2,
+						name: 'Deleted User',
+						email: 'deleted@user.invalid',
+						anonymous: true,
+					},
+				},
+			).exec();
+			await FeedbackModel.updateMany({ reviewerCid: user.cid }, { $set: { reviewerCid: -2 } }).exec();
 
 			await NewsModel.updateMany({ createdBy: user.cid }, { $set: { createdBy: -2 } }).exec();
 
