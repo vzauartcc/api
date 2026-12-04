@@ -1,8 +1,12 @@
 import { type AxiosResponse } from 'axios';
 import { getCacheInstance } from '../../app.js';
-import { throwInternalServerErrorException } from '../../helpers/errors.js';
+import {
+	throwBadRequestException,
+	throwInternalServerErrorException,
+} from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
+import { RoleModel, type IRole } from '../../models/role.js';
 import { UserModel, type ICertificationDate, type IUser } from '../../models/user.js';
 
 export async function checkOI(user: IUser) {
@@ -144,6 +148,57 @@ export async function clearUserCache(id: number) {
 	await getCacheInstance().clear('users');
 	await getCacheInstance().clear('discord-users');
 	await getCacheInstance().clear(`auth-${id}`);
+}
+
+export type RoleRecord = Pick<
+	IRole,
+	'code' | 'order' | 'name' | 'class' | 'description' | 'grantedBy'
+>;
+
+export async function getRoles(): Promise<RoleRecord[]> {
+	return RoleModel.find({}).lean().cache('10 minutes', 'roles').exec();
+}
+
+export function sanitizeRoleCodes(input: unknown, roles: RoleRecord[]): string[] {
+	if (!Array.isArray(input)) {
+		throwBadRequestException('Roles must be an array');
+	}
+
+	const known = new Set(roles.map((role) => role.code));
+	const codes: string[] = [];
+
+	for (const code of input) {
+		if (typeof code !== 'string' || !known.has(code)) {
+			throwBadRequestException(`Unknown role: ${code}`);
+		}
+
+		if (!codes.includes(code)) {
+			codes.push(code);
+		}
+	}
+
+	return codes;
+}
+
+// Management may assign any role. Everyone else may only assign or remove roles
+// that list one of their own role codes in `grantedBy`.
+export async function assignableRoleCodes(
+	caller: IUser,
+	knownRoles?: RoleRecord[],
+): Promise<Set<string>> {
+	const roles = knownRoles ?? (await getRoles());
+
+	if (caller.isManagement) {
+		return new Set(roles.map((role) => role.code));
+	}
+
+	const held = new Set(caller.roleCodes ?? []);
+
+	return new Set(
+		roles
+			.filter((role) => (role.grantedBy ?? []).some((grantedBy) => held.has(grantedBy)))
+			.map((role) => role.code),
+	);
 }
 
 interface IVatusaHistoryResponse {

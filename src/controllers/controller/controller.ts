@@ -4,6 +4,7 @@ import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwConflictException,
+	throwForbiddenException,
 	throwInternalServerErrorException,
 	throwNotFoundException,
 	throwServiceUnavailableException,
@@ -30,7 +31,15 @@ import { TrainingWaitlistModel } from '../../models/trainingWaitlist.js';
 import { UserModel, type ICertificationDate, type IUser } from '../../models/user.js';
 import status from '../../types/status.js';
 import absenceRouter from './absence.js';
-import { checkOI, clearUserCache, grantCerts, syncUserHistory } from './utils.js';
+import {
+	assignableRoleCodes,
+	checkOI,
+	clearUserCache,
+	getRoles,
+	grantCerts,
+	sanitizeRoleCodes,
+	syncUserHistory,
+} from './utils.js';
 import visitRouter from './visitapplications.js';
 
 const router = Router();
@@ -919,7 +928,22 @@ router.put(
 				user.oi = nextOi;
 			}
 
-			user.roleCodes = roles || [];
+			if (roles !== undefined) {
+				const allRoles = await getRoles();
+				const nextRoles = sanitizeRoleCodes(roles, allRoles);
+				const assignable = await assignableRoleCodes(req.user, allRoles);
+
+				const added = nextRoles.filter((code) => !oldRoles.includes(code));
+				const removed = oldRoles.filter((code) => !nextRoles.includes(code));
+				const denied = [...new Set([...added, ...removed])].filter((code) => !assignable.has(code));
+
+				if (denied.length) {
+					throwForbiddenException(`You cannot assign or remove: ${denied.join(', ')}`);
+				}
+
+				user.roleCodes = nextRoles;
+			}
+
 			user.certCodes = updatedCertificationDate.map((c) => c.code);
 			user.certificationDate = updatedCertificationDate;
 
