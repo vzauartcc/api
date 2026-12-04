@@ -4,6 +4,7 @@ import { getCacheInstance } from '../../app.js';
 import discord from '../../helpers/discord.js';
 import {
 	throwBadRequestException,
+	throwConflictException,
 	throwForbiddenException,
 	throwInternalServerErrorException,
 	throwNotFoundException,
@@ -135,6 +136,10 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 			throwBadRequestException('Invalid event slug');
 		}
 
+		if (!Array.isArray(req.body?.requests)) {
+			throwBadRequestException('Requests must be an array');
+		}
+
 		if (req.body.requests.length > 3) {
 			throwBadRequestException('You may only request up to 3 positions');
 		}
@@ -153,7 +158,12 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 		}
 
 		const event = await EventModel.findOneAndUpdate(
-			{ url: req.params['slug'] },
+			{
+				url: req.params['slug'],
+				deleted: false,
+				open: true,
+				'signups.cid': { $ne: req.user.cid },
+			},
 			{
 				$push: {
 					signups: {
@@ -162,14 +172,32 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 					},
 				},
 			},
+			{ new: true },
 		).exec();
+
+		if (!event) {
+			// distinguish: event missing / closed / already signed up
+			const exists = await EventModel.findOne({
+				url: req.params['slug'],
+				deleted: false,
+			})
+				.select('open signups.cid')
+				.lean()
+				.exec();
+
+			if (!exists) {
+				throwNotFoundException('Event Not Found');
+			}
+
+			if (!exists.open) {
+				throwConflictException('Event signups are closed');
+			}
+
+			throwConflictException('You are already signed up for this event');
+		}
 
 		await getCacheInstance().clear(`event-${req.params['slug']}`);
 		await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
-
-		if (!event) {
-			throwNotFoundException('Event Not Found');
-		}
 
 		await DossierModel.create({
 			by: req.user.cid,
@@ -191,7 +219,7 @@ router.delete('/:slug/signup', getUser, async (req: Request, res: Response, next
 		}
 
 		const event = await EventModel.findOneAndUpdate(
-			{ url: req.params['slug'] },
+			{ url: req.params['slug'], deleted: false },
 			{
 				$pull: {
 					signups: {
@@ -201,12 +229,16 @@ router.delete('/:slug/signup', getUser, async (req: Request, res: Response, next
 			},
 		).exec();
 
-		await getCacheInstance().clear(`event-${req.params['slug']}`);
-		await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
-
 		if (!event) {
 			throwNotFoundException('Event Not Found');
 		}
+
+		if (!event.signups.some((s: IEventSignup) => s.cid.toString() === req.user.cid.toString())) {
+			throwNotFoundException('You are not signed up for this event');
+		}
+
+		await getCacheInstance().clear(`event-${req.params['slug']}`);
+		await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
 
 		await DossierModel.create({
 			by: req.user.cid,
@@ -310,33 +342,37 @@ router.patch(
 				throwNotFoundException('Controller Not Found');
 			}
 
-			const event = await EventModel.findOne({ url: req.params['slug'] })
-				.cache('1 minute', `event-${req.params['slug']}`)
-				.exec();
-
-			if (!event) {
-				throwNotFoundException('Event Not Found');
-			}
-
-			const isAlreadySignedUp = event.signups.some(
-				(signup: IEventSignup) => signup.cid.toString() === req.params['cid'],
-			);
-
-			if (isAlreadySignedUp) {
-				throwBadRequestException('Controller already signed up for this event');
-			}
-
-			// If not already signed up, proceed with adding
-			await EventModel.findOneAndUpdate(
-				{ url: req.params['slug'] },
+			const event = await EventModel.findOneAndUpdate(
+				{
+					url: req.params['slug'],
+					deleted: false,
+					'signups.cid': { $ne: Number(req.params['cid']) },
+				},
 				{
 					$push: {
 						signups: {
-							cid: req.params['cid'],
+							cid: Number(req.params['cid']),
 						},
 					},
 				},
+				{ new: true },
 			).exec();
+
+			if (!event) {
+				const exists = await EventModel.findOne({
+					url: req.params['slug'],
+					deleted: false,
+				})
+					.select('_id')
+					.lean()
+					.exec();
+
+				if (!exists) {
+					throwNotFoundException('Event Not Found');
+				}
+
+				throwConflictException('Controller already signed up for this event');
+			}
 
 			await getCacheInstance().clear(`event-${req.params['slug']}`);
 			await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
