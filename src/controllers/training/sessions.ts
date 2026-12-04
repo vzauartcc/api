@@ -311,10 +311,10 @@ router.patch(
 			const duration = `${('00' + hours).slice(-2)}:${('00' + minutes).slice(-2)}`;
 
 			if (!session.vatusaId || session.vatusaId === 0) {
-				let vatusaRes = { data: { id: 0 } };
+				let vatusaId = 0;
 				// Send the training record to vatusa
 				if (!zau.isDev) {
-					vatusaRes = await vatusaApi.post(`/user/${session.studentCid}/training/record`, {
+					const vatusaRes = await vatusaApi.post(`/user/${session.studentCid}/training/record`, {
 						instructor_id: session.instructorCid,
 						session_date: DateTime.fromJSDate(start).toFormat('y-MM-dd HH:mm'),
 						position: req.body.position,
@@ -327,11 +327,13 @@ router.patch(
 						is_cbt: false,
 						solo_granted: false,
 					});
+
+					vatusaId = vatusaRes.data.data.id ?? 0;
 				}
 
-				console.log('vatusa gave us an id of', vatusaRes.data.id);
+				console.log('vatusa gave us an id of', vatusaId);
 				// store the vatusa id for updating it later
-				session.vatusaId = vatusaRes.data.id;
+				session.vatusaId = vatusaId;
 				session.submitted = true; // submitted sessions show in a different section of the UI
 			} else {
 				await vatusaApi.put(`/training/record/${session.vatusaId}`, {
@@ -550,10 +552,10 @@ router.post(
 
 			const duration = `${('00' + hours).slice(-2)}:${('00' + minutes).slice(-2)}`;
 
-			const vatusaRes = { data: { id: 0 } };
+			let vatusaId = 0;
 
 			if (!zau.isDev) {
-				const { data: vatusaRes } = await vatusaApi.post(
+				const vatusaRes = await vatusaApi.post(
 					`/user/${req.body.student}/training/record`,
 					{
 						instructor_id: req.user.cid,
@@ -570,7 +572,9 @@ router.post(
 					},
 				);
 
-				console.log('SUBMIT vatusa session gave id', vatusaRes?.data?.id, vatusaRes);
+				vatusaId = vatusaRes.data.data.id ?? 0;
+
+				console.log('SUBMIT vatusa session gave id', vatusaId);
 			}
 
 			const doc = await TrainingSessionModel.create({
@@ -588,7 +592,7 @@ router.post(
 				studentNotes: sanitizeInput(req.body.studentNotes),
 				insNotes: req.body.insNotes,
 				submitted: true,
-				vatusaId: vatusaRes.data.id,
+				vatusaId,
 			});
 
 			await clearCachePrefix('session');
