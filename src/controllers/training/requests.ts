@@ -2,6 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
+	throwForbiddenException,
 	throwNotFoundException,
 	throwTooManyRequestsException,
 } from '../../helpers/errors.js';
@@ -327,7 +328,7 @@ router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFun
 		const isSelf = req.user.cid === request.studentCid;
 
 		if (!isSelf && !req.user.isSeniorStaff) {
-			res.status(status.FORBIDDEN).json();
+			throwForbiddenException('You are not authorized to delete this training request');
 		}
 
 		await request.delete();
