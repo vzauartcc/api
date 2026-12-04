@@ -229,15 +229,44 @@ router.patch(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const session = await TrainingSessionModel.findByIdAndUpdate(req.params['id'], {
-				...req.body,
-				studentNotes: sanitizeInput(req.body.studentNotes),
-			}).exec();
+			const session = await TrainingSessionModel.findById(req.params['id']).exec();
 			if (!session) {
 				throwNotFoundException('Training Session Not Found');
 			}
 
-			await clearCachePrefix(`sessions-instructor-${req.user.cid}`);
+			if (session.instructorCid !== req.user.cid && !req.user.isSeniorStaff) {
+				throwForbiddenException('Not Your Training Session');
+			}
+
+			if (req.body.position !== undefined) session.position = req.body.position;
+			if (req.body.movements !== undefined) session.movements = req.body.movements;
+			if (req.body.progress !== undefined) session.progress = req.body.progress;
+			if (req.body.ots !== undefined) session.ots = req.body.ots;
+			if (req.body.location !== undefined) session.location = req.body.location;
+
+			if (req.body.insNotes !== undefined) {
+				if (typeof req.body.insNotes !== 'string' || req.body.insNotes.length > 10_000) {
+					throwBadRequestException('Invalid Instructor Notes');
+				}
+
+				session.insNotes = req.body.insNotes;
+			}
+
+			if (req.body.studentNotes !== undefined && req.body.studentNotes !== null) {
+				if (
+					typeof req.body.studentNotes !== 'string' ||
+					req.body.studentNotes.length > 10_000
+				) {
+					throwBadRequestException('Invalid Student Notes');
+				}
+
+				session.studentNotes = sanitizeInput(req.body.studentNotes);
+			}
+
+			await session.save();
+
+			await clearCachePrefix(`sessions-session-${session._id}`);
+			await clearCachePrefix(`sessions-instructor-${session.instructorCid}`);
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -279,6 +308,10 @@ router.patch(
 
 			if (!session) {
 				throwNotFoundException('Training Session Not Found');
+			}
+
+			if (session.instructorCid !== req.user.cid && !req.user.isSeniorStaff) {
+				throwForbiddenException('Not Your Training Session');
 			}
 
 			const start = new Date(
