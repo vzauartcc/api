@@ -99,6 +99,8 @@ const random = (str: string, len: number) => {
 	return ret;
 };
 
+// Additive by design: certs are granted on rating change but never revoked.
+// Controllers are not demoted and GND/TWR/APP are never removed.
 export function grantCerts(
 	rating: number,
 	certificationDate: ICertificationDate[],
