@@ -390,7 +390,7 @@ router.get(
 				ControllerHoursModel.aggregate([
 					{
 						$match: {
-							timeStart: { $gte: startofPeriod, $lte: endOfPeriod },
+							timeStart: { $gte: startofPeriod, $lt: endOfPeriod },
 							isStudent: { $ne: true },
 							isInstructor: { $ne: true },
 						},
@@ -410,7 +410,7 @@ router.get(
 				TrainingRequestModel.aggregate([
 					{
 						$match: {
-							startTime: { $gte: startofPeriod, $lte: endOfPeriod },
+							startTime: { $gte: startofPeriod, $lt: endOfPeriod },
 						},
 					},
 					{ $group: { _id: '$studentCid', totalRequests: { $sum: 1 } } },
@@ -420,7 +420,7 @@ router.get(
 				TrainingSessionModel.aggregate([
 					{
 						$match: {
-							startTime: { $gte: startofPeriod, $lte: endOfPeriod },
+							startTime: { $gte: startofPeriod, $lt: endOfPeriod },
 						},
 					},
 					{ $group: { _id: '$studentCid', totalSessions: { $sum: 1 } } },
@@ -430,7 +430,7 @@ router.get(
 				ControllerHoursModel.aggregate([
 					{
 						$match: {
-							timeStart: { $gte: startofPeriod, $lte: endOfPeriod },
+							timeStart: { $gte: startofPeriod, $lt: endOfPeriod },
 							isStudent: { $ne: true },
 							isInstructor: { $ne: true },
 						},

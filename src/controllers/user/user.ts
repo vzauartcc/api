@@ -298,7 +298,7 @@ router.get('/sessions', getUser, async (req: Request, res: Response, next: NextF
 	try {
 		const sessions = await ControllerHoursModel.find({
 			cid: req.user.cid,
-			timeStart: { $gt: zau.activity.period.startOfCurrent },
+			timeStart: { $gte: zau.activity.period.startOfCurrent },
 		})
 			.sort({ timeStart: -1 })
 			.lean()
@@ -307,7 +307,7 @@ router.get('/sessions', getUser, async (req: Request, res: Response, next: NextF
 
 		const trainings = await TrainingSessionModel.find({
 			studentCid: req.user.cid,
-			startTime: { $gt: zau.activity.period.startOfCurrent },
+			startTime: { $gte: zau.activity.period.startOfCurrent },
 		})
 			.sort({ startTime: -1 })
 			.lean()

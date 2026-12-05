@@ -63,7 +63,7 @@ router.get(
 							{
 								timeStart: { $gte: zau.activity.period.startOfCurrent },
 							},
-							{ timeStart: { $lte: zau.activity.period.endOfCurrent } },
+							{ timeStart: { $lt: zau.activity.period.endOfCurrent } },
 						],
 						position: { $not: /OBS/ },
 						isStudent: { $ne: true },
