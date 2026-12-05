@@ -264,9 +264,15 @@ new Cron('30 * * * *', { name: 'Close Old Event Signups', catch: true }, () => c
 
 console.log(`Starting Exam Attempt Expiration task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('0 6 * * *', { name: 'Exam Attempt Expiration', timezone: 'Etc/UTC', catch: true }, () => {
-	expireExamAttempts();
-});
+new Cron(
+	'0 6 * * *',
+	{
+		name: 'Exam Attempt Expiration',
+		timezone: 'Etc/UTC',
+		catch: (err) => console.error('[Exam Attempt Expiration]', err),
+	},
+	() => expireExamAttempts(),
+);
 
 console.log(`Starting Neighbor Split fetch task. . . .`);
 // eslint-disable-next-line no-new

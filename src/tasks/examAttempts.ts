@@ -14,8 +14,20 @@ export async function expireExamAttempts() {
 		.populate('user')
 		.exec();
 
-	attempts.forEach(async (attempt) => {
+	let failed = 0;
+	for (const attempt of attempts) {
 		console.log(`Expiring exam attempt ${attempt.id}`);
-		await submitExam(attempt, true);
-	});
+		try {
+			await submitExam(attempt, true);
+		} catch (err) {
+			failed++;
+			console.error(`Failed to expire exam attempt ${attempt.id}`, err);
+		}
+	}
+
+	console.log(`Expired ${attempts.length - failed}/${attempts.length} exam attempts`);
+
+	if (failed > 0) {
+		throw new Error(`Exam attempt expiration: ${failed}/${attempts.length} attempts failed`);
+	}
 }
