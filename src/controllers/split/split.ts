@@ -1071,21 +1071,42 @@ export default router;
 
 export async function resetSplit(redis: Redis) {
 	const keys = await redis.keys(`split:g:*`);
+	const pipeline = redis.pipeline();
 
 	if (keys.length > 0) {
-		await redis.del(keys);
+		pipeline.del(keys);
 	}
 
 	// Reset back to default sector
 	for (const sector of ZAU_High.features) {
-		redis.set(`split:g:high:${sector.properties.id}`, DEFAULT_SECTOR);
+		pipeline.set(`split:g:high:${sector.properties.id}`, DEFAULT_SECTOR);
 	}
 	for (const sector of ZAU_Low.features) {
-		redis.set(`split:g:low:${sector.properties.id}`, DEFAULT_SECTOR);
+		pipeline.set(`split:g:low:${sector.properties.id}`, DEFAULT_SECTOR);
 	}
+
+	await pipeline.exec();
 }
 
 async function getOwnership(redis: Redis) {
+	const keys = await redis.keys(`split:*`);
+
+	if (keys.length === 0) {
+		console.warn('Split data does not exist, setting defaults');
+		await resetSplit(redis);
+
+		const retryKeys = await redis.keys(`split:*`);
+		if (retryKeys.length === 0) {
+			throwInternalServerErrorException('Unable to initialise split data');
+		}
+
+		return buildOwnership(retryKeys, redis);
+	}
+
+	return buildOwnership(keys, redis);
+}
+
+async function buildOwnership(keys: string[], redis: Redis) {
 	const retval = {
 		zau: {
 			high: {},
@@ -1096,15 +1117,6 @@ async function getOwnership(redis: Redis) {
 		zid: {},
 		zkc: {},
 	} as any;
-
-	const keys = await redis.keys(`split:*`);
-
-	if (keys.length === 0) {
-		console.warn('Split data does not exist, setting defaults');
-		await resetSplit(redis);
-
-		return getOwnership(redis);
-	}
 
 	for (const key of keys) {
 		const val = await redis.get(key);
