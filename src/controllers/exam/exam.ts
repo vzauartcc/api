@@ -52,16 +52,19 @@ const createExamValidation = [
 		.withMessage('isCorrect must be a boolean'),
 	// Custom validation logic here
 	(req: Request, res: Response, next: NextFunction) => {
-		const questions = req.body.questions || [];
+		const questions = req.body?.questions ?? [];
 		const errors: string[] = [];
 
-		questions.forEach((question: { options: any[] }, index: number) => {
-			if (!question.options || question.options.length < 2) {
+		if (!Array.isArray(questions)) {
+			return res.status(status.BAD_REQUEST).json('Questions must be an array');
+		}
+
+		questions.forEach((question: { options?: { isCorrect?: unknown }[] }, index: number) => {
+			if (!Array.isArray(question?.options) || question.options.length < 2) {
 				errors.push(`Question ${index + 1}: questions must at least two options`);
+				return;
 			}
-			const correctOptions = question.options.filter(
-				(option: { isCorrect: unknown }) => option.isCorrect,
-			);
+			const correctOptions = question.options.filter((option) => option.isCorrect);
 			if (correctOptions.length < 1) {
 				errors.push(`Question ${index + 1}: questions must have at least one correct option`);
 			}

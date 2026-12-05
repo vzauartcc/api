@@ -469,7 +469,11 @@ router.delete(
 
 router.patch('/profile', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const { bio } = req.body;
+		const { bio } = req.body ?? {};
+
+		if (typeof bio !== 'string') {
+			throwBadRequestException('Bio is required');
+		}
 
 		if (bio.length > 500) {
 			throwBadRequestException('Bio too long');

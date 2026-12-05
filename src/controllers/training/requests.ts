@@ -44,17 +44,21 @@ router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextF
 
 router.post('/new', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.body.never || req.body.never) {
+		if (!req.body?.never || req.body.never) {
 			throwBadRequestException('Temporarily Disabled');
 		}
 		if (
-			!req.body.submitter ||
+			!req.body?.submitter ||
 			!req.body.startTime ||
 			!req.body.endTime ||
 			!req.body.milestone ||
-			req.body.remarks.length > 500
+			typeof req.body.remarks !== 'string'
 		) {
 			throwBadRequestException('All fields are required');
+		}
+
+		if (req.body.remarks.length > 500) {
+			throwBadRequestException('Remarks too long');
 		}
 
 		if (new Date(req.body.startTime) < new Date() || new Date(req.body.endTime) < new Date()) {

@@ -90,11 +90,17 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 	// Submit feedback
 	console.log(req.body);
 	try {
+		const { controller, rating, position, comments } = req.body ?? {};
+
 		if (
-			req.body.controller === null ||
-			req.body.rating === null ||
-			req.body.position === null ||
-			req.body.comments.trim() === ''
+			controller === undefined ||
+			controller === null ||
+			rating === undefined ||
+			rating === null ||
+			position === undefined ||
+			position === null ||
+			typeof comments !== 'string' ||
+			comments.trim() === ''
 		) {
 			// Validation
 			throwBadRequestException('All fields are required');

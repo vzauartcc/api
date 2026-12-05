@@ -42,14 +42,13 @@ router.post(
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			if (
-				!req.body ||
-				!req.body.code.trim() ||
+				!req.body?.code?.trim() ||
 				req.body.code.length > 4 ||
-				!req.body.name.trim() ||
-				!req.body.certCode.trim() ||
+				!req.body.name?.trim() ||
+				!req.body.certCode?.trim() ||
 				req.body.rating < 0 ||
 				req.body.rating > 5 ||
-				!milestoneTypes.includes(req.body.type.toLowerCase())
+				!milestoneTypes.includes(req.body.type?.toLowerCase())
 			) {
 				throwBadRequestException('Invalid request');
 			}
@@ -122,14 +121,13 @@ router.patch(
 			}
 
 			if (
-				!req.body ||
-				!req.body.code.trim() ||
+				!req.body?.code?.trim() ||
 				req.body.code.length > 4 ||
-				!req.body.name.trim() ||
-				!req.body.certCode.trim() ||
+				!req.body.name?.trim() ||
+				!req.body.certCode?.trim() ||
 				req.body.rating < 0 ||
 				req.body.rating > 5 ||
-				!milestoneTypes.includes(req.body.type.toLowerCase())
+				!milestoneTypes.includes(req.body.type?.toLowerCase())
 			) {
 				throwBadRequestException('Invalid request');
 			}
