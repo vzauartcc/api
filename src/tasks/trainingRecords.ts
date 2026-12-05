@@ -1,5 +1,6 @@
 import { stringSimilarity } from 'string-similarity-js';
 import { sanitizeInput } from '../helpers/html.js';
+import { clearCachePrefix } from '../helpers/redis.js';
 import { vatusaApi } from '../helpers/vatusa.js';
 import { TrainingSessionModel } from '../models/trainingSession.js';
 
@@ -119,6 +120,12 @@ export async function syncVatusaTrainingRecords() {
 					updatedCount++;
 				}
 			}
+		}
+
+		if (syncedCount + addedCount + updatedCount > 0) {
+			await clearCachePrefix('session');
+			await clearCachePrefix('user-sessions');
+			await clearCachePrefix('stats');
 		}
 
 		console.log(`Synced ${syncedCount} training records from VATUSA.`);

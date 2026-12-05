@@ -1,6 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { DateTime } from 'luxon';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwInternalServerErrorException,
@@ -123,7 +122,7 @@ router.post(
 				expires: endDate,
 			});
 
-			await getCacheInstance().clear('solos');
+			await clearCachePrefix('solos');
 
 			await NotificationModel.create({
 				recipient: solo.studentCid,
@@ -131,6 +130,8 @@ router.post(
 				title: 'Solo Endorsement Issued',
 				content: `You have been issued a solo endorsement for <b>${solo.position}</b> by <b>${req.user.name}</b>. It will expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 			});
+
+			clearCachePrefix(`notifications-${solo.studentCid}`);
 
 			await DossierModel.create({
 				by: req.user.cid,
@@ -170,9 +171,7 @@ router.patch(
 			const solo = await SoloEndorsementModel.findOne({
 				_id: req.params['id'],
 				deleted: false,
-			})
-				.cache('10 minutes', `solo-${req.params['id']}`)
-				.exec();
+			}).exec();
 			if (!solo) {
 				throwNotFoundException('Solo Endorsement Not Found');
 			}
@@ -244,6 +243,8 @@ router.patch(
 				content: `You have been issued a solo endorsement for <b>${solo.position}</b> has been extended and will now expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 			});
 
+			clearCachePrefix(`notifications-${solo.studentCid}`);
+
 			await DossierModel.create({
 				by: req.user.cid,
 				affected: solo.studentCid,
@@ -271,9 +272,7 @@ router.delete(
 			const solo = await SoloEndorsementModel.findOne({
 				_id: req.params['id'],
 				deleted: false,
-			})
-				.cache('10 minutes', `solo-${req.params['id']}`)
-				.exec();
+			}).exec();
 			if (!solo) {
 				throwNotFoundException('Solo Endorsement Not Found');
 			}

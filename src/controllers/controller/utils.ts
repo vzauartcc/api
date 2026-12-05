@@ -1,10 +1,9 @@
 import { type AxiosResponse } from 'axios';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwInternalServerErrorException,
 } from '../../helpers/errors.js';
-import { clearCachePrefix } from '../../helpers/redis.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
 import { RoleModel, type IRole } from '../../models/role.js';
 import { UserModel, type ICertificationDate, type IUser } from '../../models/user.js';
@@ -16,7 +15,7 @@ export async function checkOI(user: IUser) {
 		const oi = await UserModel.find({ deletedAt: null, member: true })
 			.select('oi cid')
 			.lean()
-			.cache('5 minutes', 'operating-initials')
+			.cache('5 minutes', 'operating-initials-cid')
 			.exec();
 
 		if (user.oi) {
@@ -37,7 +36,7 @@ export async function checkOI(user: IUser) {
 			oi.map((oi) => oi.oi || '').filter((oi) => oi !== ''),
 		);
 
-		await getCacheInstance().clear('operating-initials');
+		await clearCachePrefix('operating-initials');
 		return assignedOi;
 	} catch (e) {
 		throwInternalServerErrorException(`${e}`);
@@ -146,8 +145,10 @@ export function grantCerts(
 
 export async function clearUserCache(id: number) {
 	await clearCachePrefix('user');
-	await getCacheInstance().clear('discord-users');
-	await getCacheInstance().clear(`auth-${id}`);
+	await clearCacheKey('staff-users');
+	await clearCacheKey('discord-users');
+	await clearCacheKey(`auth-${id}`);
+	await clearCachePrefix('stats');
 }
 
 export type RoleRecord = Pick<
@@ -156,7 +157,7 @@ export type RoleRecord = Pick<
 >;
 
 export async function getRoles(): Promise<RoleRecord[]> {
-	return RoleModel.find({}).lean().cache('10 minutes', 'roles').exec();
+	return RoleModel.find().sort({ order: 'asc' }).lean().cache('10 minutes', 'roles').exec();
 }
 
 export function sanitizeRoleCodes(input: unknown, roles: RoleRecord[]): string[] {

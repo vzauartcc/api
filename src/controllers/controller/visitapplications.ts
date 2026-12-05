@@ -1,12 +1,12 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { isValidObjectId } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwInternalServerErrorException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
 import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { vatusaApi, type IVisitingStatus } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { isManagement } from '../../middleware/auth.js';
@@ -108,7 +108,7 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 		};
 
 		await VisitApplicationModel.create(userData);
-		await getCacheInstance().clear('visit-applications');
+		await clearCachePrefix('visit-applications');
 
 		sendMail({
 			to: req.body.email,
@@ -139,7 +139,7 @@ router.get('/status', getUser, async (req: Request, res: Response, next: NextFun
 			cid: req.user.cid,
 			deleted: false,
 		})
-			.cache('5 minutes')
+			.cache('5 minutes', `visit-applications-count-${req.user.cid}`)
 			.exec();
 
 		if (zau.isDev) {
@@ -209,7 +209,7 @@ router.patch(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const application = await VisitApplicationModel.findById(req.params['id']).cache().exec();
+			const application = await VisitApplicationModel.findById(req.params['id']).exec();
 			if (!application) {
 				throwNotFoundException('Visiting Application Not Found');
 			}
@@ -226,7 +226,8 @@ router.patch(
 			}
 
 			await application.delete();
-			await getCacheInstance().clear('visit-applications');
+			await clearCachePrefix('visit-applications');
+			await clearCacheKey(`visit-application-${req.params['id']}`);
 
 			const user = await UserModel.findOne({ cid: application.cid })
 				.cache('10 minutes', `user-${application.cid}`)
@@ -289,13 +290,13 @@ router.delete(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const application = await VisitApplicationModel.findById(req.params['id']).cache().exec();
+			const application = await VisitApplicationModel.findById(req.params['id']).exec();
 			if (!application) {
 				throwNotFoundException('Visiting Application Not Found');
 			}
 
 			await application.delete();
-			await getCacheInstance().clear('visit-applications');
+			await clearCachePrefix('visit-applications');
 
 			const user = await UserModel.findOne({ cid: application.cid })
 				.cache('10 minutes', `user-${application.cid}`)

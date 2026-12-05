@@ -135,9 +135,7 @@ router.patch(
 			const newsItem = await NewsModel.findOne({
 				uriSlug: req.params['slug'],
 				deleted: { $ne: true },
-			})
-				.cache('10 minutes', `news-${req.params['slug']}`)
-				.exec();
+			}).exec();
 			if (!newsItem) {
 				throwNotFoundException('News Article Not Found');
 			}
@@ -187,9 +185,7 @@ router.delete(
 			const newsItem = await NewsModel.findOne({
 				uriSlug: req.params['slug'],
 				deleted: { $ne: true },
-			})
-				.cache('10 minutes', `news-${req.params['slug']}`)
-				.exec();
+			}).exec();
 			if (!newsItem) {
 				throwNotFoundException('News Article Not Found');
 			}

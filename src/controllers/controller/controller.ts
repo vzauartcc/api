@@ -1,6 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { DateTime } from 'luxon';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwConflictException,
@@ -96,7 +95,7 @@ router.get('/staff', async (_req: Request, res: Response, next: NextFunction) =>
 			.select('fname lname cid roleCodes')
 			.sort({ lname: 'asc', fname: 'asc' })
 			.lean<IUserLean[]>()
-			.cache('10 minutes')
+			.cache('10 minutes', 'staff-users')
 			.exec();
 
 		if (!users) {
@@ -137,7 +136,7 @@ router.get('/staff', async (_req: Request, res: Response, next: NextFunction) =>
 
 router.get('/role', async (_req: Request, res: Response, next: NextFunction) => {
 	try {
-		const roles = await RoleModel.find().lean().cache('5 minutes').exec();
+		const roles = await RoleModel.find().lean().cache('5 minutes', 'roles-list').exec();
 
 		return res.status(status.OK).json(roles);
 	} catch (e) {
@@ -147,7 +146,10 @@ router.get('/role', async (_req: Request, res: Response, next: NextFunction) => 
 
 router.get('/certifications', async (_req: Request, res: Response, next: NextFunction) => {
 	try {
-		const certifications = await CertificationModel.find().lean().cache('10 minutes').exec();
+		const certifications = await CertificationModel.find()
+			.lean()
+			.cache('10 minutes', 'certifications-list')
+			.exec();
 
 		return res.status(status.OK).json(certifications.sort((a, b) => a.order - b.order));
 	} catch (e) {
@@ -183,7 +185,9 @@ router.get('/log', getUser, isStaff, async (req: Request, res: Response, next: N
 		actionQuery['actionType'] = action;
 	}
 
-	const amount = await DossierModel.countDocuments(actionQuery).cache('5 minutes').exec();
+	const amount = await DossierModel.countDocuments(actionQuery)
+		.cache('5 minutes', `dossiers-count-${action || 0}`)
+		.exec();
 
 	try {
 		const dossier = await DossierModel.find(actionQuery)
@@ -195,7 +199,7 @@ router.get('/log', getUser, isStaff, async (req: Request, res: Response, next: N
 			.populate('userBy', 'fname lname cid')
 			.populate('userAffected', 'fname lname cid')
 			.lean()
-			.cache()
+			.cache('5 minutes', `dossiers-${action || 0}-${page}-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({ amount, dossier });
@@ -398,7 +402,7 @@ router.get('/stats/:cid', async (req: Request, res: Response, next: NextFunction
 		}
 
 		const controllerHours = await ControllerHoursModel.find({ cid: req.params['cid'] })
-			.cache('5 minutes')
+			.cache('5 minutes', `controller-hours-${req.params['cid']}`)
 			.exec();
 
 		const hours: HoursResponse = {
@@ -527,8 +531,8 @@ router.post('/:cid', internalAuth, async (req: Request, res: Response, next: Nex
 			certCodes: certDates.map((c) => c.code),
 			certificationDate: certDates,
 		});
-		await getCacheInstance().clear('users');
-		await getCacheInstance().clear('operating-initials');
+		await clearUserCache(req.body.cid);
+		await clearCachePrefix('operating-initials');
 
 		sendMail({
 			to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
@@ -588,7 +592,6 @@ router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: Ne
 		await user.save();
 
 		clearUserCache(user.cid);
-		await getCacheInstance().clear('users');
 
 		await DossierModel.create({
 			by: -1,
@@ -687,7 +690,7 @@ router.patch(
 			await user.save();
 
 			clearUserCache(user.cid);
-			await getCacheInstance().clear('operating-initials');
+			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({
 				by: -1,
@@ -770,7 +773,7 @@ router.patch(
 
 			await user.save();
 			clearUserCache(user.cid);
-			await getCacheInstance().clear('operating-initials');
+			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({
 				by: -1,
@@ -848,7 +851,7 @@ router.put('/:cid/roles', internalAuth, async (req: Request, res: Response, next
 
 		await user.save();
 		clearUserCache(user.cid);
-		await getCacheInstance().clear('operating-initials');
+		await clearCachePrefix('operating-initials');
 
 		await DossierModel.create({
 			by: -1,
@@ -985,7 +988,7 @@ router.put(
 
 			await user.save();
 			clearUserCache(user.cid);
-			await getCacheInstance().clear('operating-initials');
+			await clearCachePrefix('operating-initials');
 
 			const changes: string[] = [];
 
@@ -1129,7 +1132,7 @@ router.delete(
 
 			await user.save();
 			clearUserCache(user.cid);
-			await getCacheInstance().clear('operating-initials');
+			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({
 				by: req.user.cid,

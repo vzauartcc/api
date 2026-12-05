@@ -111,7 +111,7 @@ router.get(
 			const controller = await UserModel.findOne({ cid: req.params['cid'] })
 				.select('fname lname cid')
 				.lean()
-				.cache()
+				.cache('10 minutes', `user-name-${req.params['cid']}`)
 				.exec();
 			if (!controller) {
 				throwNotFoundException('Controller Not Found');
@@ -264,6 +264,8 @@ router.patch(
 
 			await clearCachePrefix(`sessions-session-${session._id}`);
 			await clearCachePrefix(`sessions-instructor-${session.instructorCid}`);
+			await clearCachePrefix('user-sessions');
+			await clearCachePrefix('stats');
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -299,9 +301,7 @@ router.patch(
 				throwBadRequestException('OTS session notes are locked per VATUSA');
 			}
 
-			const session = await TrainingSessionModel.findById(req.params['id'])
-				.cache('10 minutes', `sessions-session-${req.params['id']}`)
-				.exec();
+			const session = await TrainingSessionModel.findById(req.params['id']).exec();
 
 			if (!session) {
 				throwNotFoundException('Training Session Not Found');
@@ -390,14 +390,17 @@ router.patch(
 			await clearCachePrefix('sessions-all');
 			await clearCachePrefix(`sessions-past-sessions-${session.studentCid}`);
 			await clearCachePrefix(`sessions-student-sessions-${session.studentCid}`);
+			await clearCachePrefix(`sessions-session-${session._id}`);
 			await clearCachePrefix(`sessions-student-session-${session._id}`);
 			await clearCachePrefix(`sessions-instructor-session-${session._id}`);
 			await clearCachePrefix(`sessions-instructor-${session.instructorCid}`);
+			await clearCachePrefix('user-sessions');
+			await clearCachePrefix('stats');
 
 			const instructor = await UserModel.findOne({ cid: session.instructorCid })
 				.select('fname lname')
 				.lean()
-				.cache('10 minutes', `training-user-${req.user.cid}`)
+				.cache('10 minutes', `user-training-${session.instructorCid}`)
 				.exec();
 
 			NotificationModel.create({
@@ -407,6 +410,8 @@ router.patch(
 				content: `The training notes from your session with <b>${instructor!.fname + ' ' + instructor!.lname}</b> have been submitted.`,
 				link: `/dash/training/session/${req.params['id']}`,
 			});
+
+			clearCachePrefix(`notifications-${session.studentCid}`);
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -425,9 +430,7 @@ router.delete(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const session = await TrainingSessionModel.findById(req.params['id'])
-				.cache('10 minutes', `sessions-session-${req.params['id']}`)
-				.exec();
+			const session = await TrainingSessionModel.findById(req.params['id']).exec();
 
 			if (!session) {
 				throwNotFoundException('Training Session Not Found');
@@ -444,6 +447,8 @@ router.delete(
 			await session.delete();
 
 			await clearCachePrefix('session');
+			await clearCachePrefix('user-sessions');
+			await clearCachePrefix('stats');
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {
@@ -521,6 +526,8 @@ router.post(
 			});
 
 			await clearCachePrefix(`sessions-instructor-${req.user.cid}`);
+			await clearCachePrefix('user-sessions');
+			await clearCachePrefix('stats');
 
 			return res.status(status.CREATED).json();
 		} catch (e) {
@@ -620,6 +627,8 @@ router.post(
 			});
 
 			await clearCachePrefix('session');
+			await clearCachePrefix('user-sessions');
+			await clearCachePrefix('stats');
 
 			await NotificationModel.create({
 				recipient: doc.studentCid,

@@ -1,5 +1,4 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwConflictException,
@@ -100,11 +99,13 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 			remarks: req.body.remarks,
 		});
 		await clearCachePrefix(`training-requests-${req.user.cid}`);
+		await clearCachePrefix('open-requests');
+		await clearCachePrefix('stats');
 
 		const student = await UserModel.findOne({ cid: req.user.cid })
 			.select('fname lname')
 			.lean()
-			.cache('10 minutes', `training-user-${req.user.cid}`)
+			.cache('10 minutes', `user-training-${req.user.cid}`)
 			.exec();
 		if (!student) {
 			throwNotFoundException('Student Not Found');
@@ -215,7 +216,7 @@ router.get(
 				.populate('student', 'fname lname rating vis')
 				.populate('milestone', 'name code')
 				.lean()
-				.cache()
+				.cache('10 minutes', `open-requests-${paramDate}`)
 				.exec();
 
 			return res.status(status.OK).json(requests);
@@ -274,8 +275,11 @@ router.post(
 				throwConflictException('Training Request Already Taken');
 			}
 
-			await getCacheInstance().clear('open-requests');
+			await clearCachePrefix('open-requests');
 			await clearCachePrefix(`training-requests-${request.studentCid}`);
+			await clearCachePrefix(`sessions-instructor-${req.user.cid}`);
+			await clearCachePrefix('user-sessions');
+			await clearCachePrefix('stats');
 
 			const session = await TrainingSessionModel.create({
 				studentCid: request.studentCid,
@@ -289,7 +293,7 @@ router.post(
 			const student = await UserModel.findOne({ cid: request.studentCid })
 				.select('fname lname email')
 				.lean()
-				.cache('10 minutes', `take-${request.studentCid}`)
+				.cache('10 minutes', `user-take-${request.studentCid}`)
 				.exec();
 			if (!student) {
 				throwNotFoundException('Student Not Found');
@@ -298,7 +302,7 @@ router.post(
 			const instructor = await UserModel.findOne({ cid: req.user.cid })
 				.select('fname lname email')
 				.lean()
-				.cache('10 minutes', `take-${req.user.cid}`)
+				.cache('10 minutes', `user-take-${req.user.cid}`)
 				.exec();
 			if (!instructor) {
 				throwNotFoundException('Instructor Not Found');
@@ -346,9 +350,7 @@ router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFun
 			throwBadRequestException('Invalid ID');
 		}
 
-		const request = await TrainingRequestModel.findById(req.params['id'])
-			.cache('10 minutes', `request-${req.params['id']}`)
-			.exec();
+		const request = await TrainingRequestModel.findById(req.params['id']).exec();
 
 		if (!request) {
 			throwNotFoundException('Training Request Not Found');
@@ -363,9 +365,9 @@ router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFun
 		const { studentCid } = request;
 
 		await request.delete();
-		await getCacheInstance().clear('open-requests');
+		await clearCachePrefix('open-requests');
 		await clearCachePrefix(`training-requests-${studentCid}`);
-		await getCacheInstance().clear(`request-${req.params['id']}`);
+		await clearCachePrefix('stats');
 
 		if (isSelf) {
 			await NotificationModel.create({

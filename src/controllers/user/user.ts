@@ -157,6 +157,7 @@ router.post('/idsToken', getUser, async (req: Request, res: Response, next: Next
 		req.user.idsToken = idsToken;
 
 		await UserModel.findOneAndUpdate({ cid: req.user.cid }, { idsToken }).exec();
+		await clearUserCache(req.user.cid);
 
 		await DossierModel.create({
 			by: req.user.cid,
@@ -302,7 +303,7 @@ router.get('/sessions', getUser, async (req: Request, res: Response, next: NextF
 		})
 			.sort({ timeStart: -1 })
 			.lean()
-			.cache('10 minutes')
+			.cache('10 minutes', `user-sessions-hours-${req.user.cid}`)
 			.exec();
 
 		const trainings = await TrainingSessionModel.find({
@@ -311,7 +312,7 @@ router.get('/sessions', getUser, async (req: Request, res: Response, next: NextF
 		})
 			.sort({ startTime: -1 })
 			.lean()
-			.cache('10 minutes')
+			.cache('10 minutes', `user-sessions-trainings-${req.user.cid}`)
 			.exec();
 
 		return res.status(status.OK).json({
@@ -485,6 +486,7 @@ router.patch('/profile', getUser, async (req: Request, res: Response, next: Next
 				bio,
 			},
 		).exec();
+		await clearUserCache(req.user.cid);
 
 		await DossierModel.create({
 			by: req.user.cid,
@@ -511,6 +513,7 @@ router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: Ne
 				...req.body,
 			},
 		);
+		await clearUserCache(Number(req.params['cid']));
 
 		return res.status(status.OK).json();
 	} catch (e) {
@@ -606,6 +609,7 @@ async function syncController(user: IUser) {
 		if (user.isModified()) {
 			console.log('Updating', user.cid, 'with VATUSA data.');
 			await user.save();
+			await clearUserCache(user.cid);
 		}
 	} catch (_e) {
 		console.warn('Failed to fetch VATUSA details for', user.cid, 'during login.');

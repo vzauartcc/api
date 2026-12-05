@@ -1,7 +1,6 @@
 import { captureMessage } from '@sentry/node';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { isValidObjectId } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
 import discord from '../../helpers/discord.js';
 import {
 	throwBadRequestException,
@@ -10,7 +9,7 @@ import {
 	throwInternalServerErrorException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
-import { clearCachePrefix } from '../../helpers/redis.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { deleteFromS3, generateS3SignedUrl } from '../../helpers/s3.js';
 import zau from '../../helpers/zau.js';
 import { isEventsTeam } from '../../middleware/auth.js';
@@ -112,7 +111,7 @@ router.get('/archive', async (req: Request, res: Response, next: NextFunction) =
 			.limit(limit)
 			.sort({ eventStart: 'desc' })
 			.lean()
-			.cache('10 minutes')
+			.cache('10 minutes', `event-archive-${page}-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({ amount: count, events });
@@ -238,8 +237,8 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 			throwConflictException('You are already signed up for this event');
 		}
 
-		await getCacheInstance().clear(`event-${req.params['slug']}`);
-		await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
+		await clearCacheKey(`event-${req.params['slug']}`);
+		await clearCacheKey(`event-positions-${req.params['slug']}`);
 
 		await DossierModel.create({
 			by: req.user.cid,
@@ -279,8 +278,8 @@ router.delete('/:slug/signup', getUser, async (req: Request, res: Response, next
 			throwNotFoundException('You are not signed up for this event');
 		}
 
-		await getCacheInstance().clear(`event-${req.params['slug']}`);
-		await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
+		await clearCacheKey(`event-${req.params['slug']}`);
+		await clearCacheKey(`event-positions-${req.params['slug']}`);
 
 		await DossierModel.create({
 			by: req.user.cid,
@@ -343,8 +342,8 @@ router.delete(
 				{ arrayFilters: [{ 'pos.takenBy': cid }] },
 			).exec();
 
-			await getCacheInstance().clear(`event-${req.params['slug']}`);
-			await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
+			await clearCacheKey(`event-${req.params['slug']}`);
+			await clearCacheKey(`event-positions-${req.params['slug']}`);
 
 			await DossierModel.create({
 				by: req.user.cid,
@@ -416,8 +415,8 @@ router.patch(
 				throwConflictException('Controller already signed up for this event');
 			}
 
-			await getCacheInstance().clear(`event-${req.params['slug']}`);
-			await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
+			await clearCacheKey(`event-${req.params['slug']}`);
+			await clearCacheKey(`event-positions-${req.params['slug']}`);
 
 			await DossierModel.create({
 				by: req.user.cid,
@@ -481,8 +480,8 @@ router.patch(
 				},
 			).exec();
 
-			await getCacheInstance().clear(`event-${req.params['slug']}`);
-			await getCacheInstance().clear(`event-positions-${req.params['slug']}`);
+			await clearCacheKey(`event-${req.params['slug']}`);
+			await clearCacheKey(`event-positions-${req.params['slug']}`);
 
 			if (!eventData) {
 				throwNotFoundException('Event Not Found');
@@ -825,9 +824,7 @@ router.put(
 			const eventData = await EventModel.findOne({
 				url: req.params['slug'],
 				deleted: false,
-			})
-				.cache('1 minute', `event-${req.params['slug']}`)
-				.exec();
+			}).exec();
 			if (!eventData) {
 				throwNotFoundException('Event Not Found');
 			}
@@ -1011,9 +1008,7 @@ router.delete(
 			const deleteEvent = await EventModel.findOne({
 				url: req.params['slug'],
 				deleted: false,
-			})
-				.cache('1 minute', `event-${req.params['slug']}`)
-				.exec();
+			}).exec();
 
 			if (!deleteEvent) {
 				throwNotFoundException('Event Not Found');

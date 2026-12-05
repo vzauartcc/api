@@ -1,8 +1,8 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { body, validationResult } from 'express-validator';
 import { isValidObjectId } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
+import { clearCacheKey } from '../../helpers/redis.js';
 import { isInstructorAssistant } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExamIndicator } from '../../models/ratingExam.js';
@@ -141,7 +141,7 @@ router.post(
 				isActive: req.body.isActive,
 			});
 
-			await getCacheInstance().clear('rating-exams');
+			await clearCacheKey('rating-exams');
 
 			return res.status(status.CREATED).json(form);
 		} catch (e) {
@@ -201,8 +201,8 @@ router.patch(
 				throwNotFoundException('Practical Exam not found');
 			}
 
-			await getCacheInstance().clear('rating-exams');
-			await getCacheInstance().clear(`rating-exam-${req.params['id']}`);
+			await clearCacheKey('rating-exams');
+			await clearCacheKey(`rating-exam-${req.params['id']}`);
 
 			return res.status(status.OK).json(form);
 		} catch (e) {
@@ -231,8 +231,8 @@ router.delete(
 
 			await exam.delete();
 
-			await getCacheInstance().clear('rating-exams');
-			await getCacheInstance().clear(`rating-exam-${req.params['id']}`);
+			await clearCacheKey('rating-exams');
+			await clearCacheKey(`rating-exam-${req.params['id']}`);
 
 			return res.status(status.OK).json();
 		} catch (e) {

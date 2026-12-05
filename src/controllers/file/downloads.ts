@@ -1,5 +1,4 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwForbiddenException,
@@ -118,7 +117,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 			author: req.user.cid,
 		});
 
-		await getCacheInstance().clear('downloads');
+		await clearCachePrefix('downloads');
 
 		await DossierModel.create({
 			by: req.user.cid,
@@ -139,9 +138,7 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 			throwBadRequestException('Invalid ID');
 		}
 
-		const download = await DownloadModel.findById(req.params['id'])
-			.cache('5 minutes', `download-${req.params['id']}`)
-			.exec();
+		const download = await DownloadModel.findById(req.params['id']).exec();
 		if (!download) {
 			throwNotFoundException('Download Not Found');
 		}
@@ -221,10 +218,7 @@ router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next
 			throwBadRequestException('Invalid ID');
 		}
 
-		const download = await DownloadModel.findById(req.params['id'])
-			.lean()
-			.cache('5 minutes', `download-${req.params['id']}`)
-			.exec();
+		const download = await DownloadModel.findById(req.params['id']).lean().exec();
 		if (!download) {
 			return res.status(status.NOT_FOUND).json({ error: 'File not found' });
 		}

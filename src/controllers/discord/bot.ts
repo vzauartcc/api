@@ -1,7 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
 import discord from '../../helpers/discord.js';
 import { throwBadRequestException, throwForbiddenException } from '../../helpers/errors.js';
+import { clearCacheKey } from '../../helpers/redis.js';
 import zau from '../../helpers/zau.js';
 import { isManagement, isSeniorStaff, userOrInternalJwt } from '../../middleware/auth.js';
 import { jwtInternalAuth } from '../../middleware/internalAuth.js';
@@ -118,7 +118,7 @@ router.get(
 					},
 				},
 			])
-				.cache('5 minutes')
+				.cache('5 minutes', 'discord-leaderboard')
 				.exec();
 
 			const center = [];
@@ -235,7 +235,8 @@ router.put(
 				upsert: true,
 			}).exec();
 
-			await getCacheInstance().clear(`discord-config-${id}`);
+			await clearCacheKey(`discord-config-${id}`);
+			await clearCacheKey('discord-configs');
 
 			await DossierModel.create({
 				by: req.user.cid,
@@ -271,9 +272,7 @@ router.patch(
 				throwBadRequestException('Invalid request');
 			}
 
-			const config = await DiscordConfigModel.findOne({ type: 'discord', id: id })
-				.cache('6 hours', `discord-config-${id}`)
-				.exec();
+			const config = await DiscordConfigModel.findOne({ type: 'discord', id: id }).exec();
 			if (!config) {
 				throwBadRequestException('Invalid request');
 			}
@@ -282,7 +281,8 @@ router.patch(
 			config.onlineControllers.messageId = onlineControllers;
 			const updated = await config.save();
 
-			await getCacheInstance().clear(`discord-config-${id}`);
+			await clearCacheKey(`discord-config-${id}`);
+			await clearCacheKey('discord-configs');
 
 			return res.status(status.OK).json(updated);
 		} catch (e) {

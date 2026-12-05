@@ -1,12 +1,12 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { body, validationResult } from 'express-validator';
 import { isValidObjectId, Types } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import { clearCacheKey } from '../../helpers/redis.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExam } from '../../models/ratingExam.js';
@@ -283,7 +283,7 @@ router.post(
 				attempt: previousAttempts + 1,
 			});
 
-			await getCacheInstance().clear(`rating-attempts-${body.studentCid}`);
+			await clearCacheKey(`rating-attempts-${body.studentCid}`);
 
 			return res.status(status.CREATED).json(form);
 		} catch (e) {
@@ -323,7 +323,6 @@ router.patch(
 				.populate('ratingExam')
 				.populate('student')
 				.populate('instructor')
-				.cache('10 minutes', `rating-attempt-${id}`)
 				.exec();
 			if (!attempt) {
 				throwNotFoundException('Attempt not found');
@@ -378,8 +377,8 @@ router.patch(
 
 			await attempt.save();
 
-			await getCacheInstance().clear(`rating-attempt-${id}`);
-			await getCacheInstance().clear(`rating-attempts-${attempt.studentCid}`);
+			await clearCacheKey(`rating-attempt-${id}`);
+			await clearCacheKey(`rating-attempts-${attempt.studentCid}`);
 
 			return res.status(status.OK).json();
 		} catch (e) {

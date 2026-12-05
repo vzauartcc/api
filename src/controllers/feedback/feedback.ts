@@ -1,12 +1,11 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
 import { getUsersWithPrivacy } from '../../helpers/mongodb.js';
-import { clearCachePrefix } from '../../helpers/redis.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isSeniorStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -53,7 +52,7 @@ router.get('/own', getUser, async (req: Request, res: Response, next: NextFuncti
 			approved: true,
 			controllerCid: req.user.cid,
 		})
-			.cache()
+			.cache('10 minutes', `feedback-user-${req.user.cid}-count`)
 			.exec();
 		const feedback = await FeedbackModel.aggregate([
 			{
@@ -126,8 +125,9 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 			approved: false,
 		});
 
-		await getCacheInstance().clear('feedback-count');
-		await getCacheInstance().clear('feedback-unapproved');
+		await clearCacheKey('feedback-count');
+		await clearCacheKey('feedback-unapproved');
+		await clearCachePrefix('stats');
 
 		await DossierModel.create({
 			by: req.user.cid,
@@ -220,6 +220,7 @@ router.patch(
 			}
 
 			await clearCachePrefix('feedback');
+			await clearCachePrefix('stats');
 
 			await NotificationModel.create({
 				recipient: approved.controller!.cid,
@@ -256,9 +257,7 @@ router.patch(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const feedback = await FeedbackModel.findOne({ _id: req.params['id'] })
-				.cache('1 minute', `feedback-${req.params['id']}`)
-				.exec();
+			const feedback = await FeedbackModel.findOne({ _id: req.params['id'] }).exec();
 			if (!feedback) {
 				throwNotFoundException('Feedback Entry Not Found');
 			}
@@ -270,6 +269,7 @@ router.patch(
 			await feedback.delete();
 
 			await clearCachePrefix('feedback');
+			await clearCachePrefix('stats');
 
 			await DossierModel.create({
 				by: req.user.cid,

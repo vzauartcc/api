@@ -125,7 +125,7 @@ db.on('error', (err) => {
 });
 
 // Set up MongoDB cache in Redis
-const cacheInstance = cache.init(mongoose, {
+cache.init(mongoose, {
 	defaultTTL: '60 seconds',
 	engine: 'redis',
 	engineOptions: {
@@ -135,10 +135,6 @@ const cacheInstance = cache.init(mongoose, {
 	},
 	debug: zau.isDev,
 });
-
-export const getCacheInstance = () => {
-	return cacheInstance;
-};
 
 console.log('Setting up routes. . . .');
 app.use('/online', onlineRouter);

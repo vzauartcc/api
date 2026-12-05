@@ -1,11 +1,11 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { isValidObjectId } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import { clearCachePrefix } from '../../helpers/redis.js';
 import { isSeniorStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { milestoneTypes, TrainingRequestMilestoneModel } from '../../models/trainingMilestone.js';
@@ -72,7 +72,7 @@ router.post(
 				order: 99,
 			});
 
-			getCacheInstance().clear('milestones');
+			await clearCachePrefix('milestone');
 
 			return res.status(status.CREATED).json(milestone);
 		} catch (e) {
@@ -102,7 +102,7 @@ router.patch(
 
 			await TrainingRequestMilestoneModel.bulkWrite(ops);
 
-			getCacheInstance().clear('milestones');
+			await clearCachePrefix('milestone');
 			return res.status(status.OK).json();
 		} catch (e) {
 			return next(e);
@@ -149,7 +149,7 @@ router.patch(
 
 			const updated = await milestone.save();
 
-			getCacheInstance().clear('milestones');
+			await clearCachePrefix('milestone');
 
 			return res.status(status.OK).json(updated);
 		} catch (e) {

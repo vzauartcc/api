@@ -1,8 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { isValidObjectId } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
-import { clearCachePrefix } from '../../helpers/redis.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isManagement } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { AbsenceModel } from '../../models/absence.js';
@@ -50,7 +49,8 @@ router.post('/', getUser, isManagement, async (req: Request, res: Response, next
 		}
 
 		await AbsenceModel.create(req.body);
-		await getCacheInstance().clear('absences');
+		await clearCacheKey('absences');
+		await clearCachePrefix('stats');
 
 		await NotificationModel.create({
 			recipient: req.body.controller,
@@ -91,13 +91,14 @@ router.delete(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const absence = await AbsenceModel.findOne({ _id: req.params['id'] }).cache().exec();
+			const absence = await AbsenceModel.findOne({ _id: req.params['id'] }).exec();
 			if (!absence) {
 				throwNotFoundException('Absence not found');
 			}
 
 			await absence.delete();
-			await getCacheInstance().clear('absences');
+			await clearCacheKey('absences');
+			await clearCachePrefix('stats');
 
 			await DossierModel.create({
 				by: req.user.cid,

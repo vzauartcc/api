@@ -1,5 +1,4 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { deleteFromS3, generateS3SignedUrl } from '../../helpers/s3.js';
@@ -131,7 +130,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 			});
 		}
 
-		await getCacheInstance().clear('documents');
+		await clearCachePrefix('documents');
 
 		await DossierModel.create({
 			by: req.user.cid,
@@ -152,9 +151,7 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 			throwBadRequestException('Invalid slug');
 		}
 
-		const document = await DocumentModel.findOne({ slug: req.params['slug'] })
-			.cache('5 minutes', `documents-${req.params['slug']}`)
-			.exec();
+		const document = await DocumentModel.findOne({ slug: req.params['slug'] }).exec();
 		if (!document) {
 			throwNotFoundException('Document Not Found');
 		}

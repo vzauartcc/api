@@ -1,13 +1,12 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { body, validationResult } from 'express-validator';
 import { isValidObjectId } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
-import { clearCachePrefix } from '../../helpers/redis.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isInstructorAssistant, isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -127,7 +126,7 @@ router.post(
 				isActive: true,
 			});
 
-			await getCacheInstance().clear('exams');
+			await clearCacheKey('exams');
 
 			return res.status(status.CREATED).json({ examId: exam.id });
 		} catch (e) {
@@ -174,8 +173,8 @@ router.patch(
 
 			const updated = await exam.save();
 
-			await getCacheInstance().clear(`exam-${id}`);
-			await getCacheInstance().clear(`exams`);
+			await clearCachePrefix(`exam-${id}`);
+			await clearCacheKey('exams');
 
 			return res.status(status.OK).json({ message: 'Exam updated successfully', exam: updated });
 		} catch (e) {
@@ -202,7 +201,7 @@ router.post(
 
 			const exam = await ExamModel.findById(id)
 				.populate('questions')
-				.cache('10 minutes', `exam-${id}`)
+				.cache('10 minutes', `exam-${id}-questions`)
 				.exec();
 			if (!exam) {
 				throwNotFoundException('Exam Not Found');
@@ -307,9 +306,7 @@ router.delete(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const deletedExam = await ExamModel.findById(req.params['id'])
-				.cache('10 minutes', `exam-${req.params['id']}`)
-				.exec();
+			const deletedExam = await ExamModel.findById(req.params['id']).exec();
 
 			if (!deletedExam) {
 				throwNotFoundException('Exam Not Found');

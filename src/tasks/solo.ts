@@ -1,5 +1,6 @@
 import { DateTime } from 'luxon';
 import discord from '../helpers/discord.js';
+import { clearCachePrefix } from '../helpers/redis.js';
 import { vatusaApi } from '../helpers/vatusa.js';
 import zau from '../helpers/zau.js';
 import { ACTION_TYPE, DossierModel } from '../models/dossier.js';
@@ -105,6 +106,8 @@ export async function syncVatusaSoloEndorsements() {
 				vatusaId: solo.id,
 				createdAt: solo.created_at,
 			});
+
+			await clearCachePrefix('solo');
 
 			await DossierModel.create({
 				by: -1,

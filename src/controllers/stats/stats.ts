@@ -38,19 +38,21 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 		const d = new Date();
 		const thisMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
 		const nextMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+		const monthKey = thisMonth.toISOString().slice(0, 7);
+
 		const totalTime = await ControllerHoursModel.aggregate([
 			{ $match: { timeStart: { $gt: thisMonth, $lt: nextMonth } } },
 			{ $project: { length: { $subtract: ['$timeEnd', '$timeStart'] } } },
 			{ $group: { _id: null, total: { $sum: '$length' } } },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', `stats-admin-total-time-${monthKey}`)
 			.exec();
 
 		const sessionCount = await ControllerHoursModel.aggregate([
 			{ $match: { timeStart: { $gt: thisMonth, $lt: nextMonth } } },
 			{ $group: { _id: null, total: { $sum: 1 } } },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', `stats-admin-session-count-${monthKey}`)
 			.exec();
 
 		const feedback = await FeedbackModel.aggregate([
@@ -70,7 +72,7 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 			{ $sort: { year: -1, month: -1 } },
 			{ $limit: 12 },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-feedback')
 			.exec();
 
 		const hours = await ControllerHoursModel.aggregate([
@@ -101,7 +103,7 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 			{ $sort: { year: -1, month: -1 } },
 			{ $limit: 12 },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-hours')
 			.exec();
 
 		for (const item of feedback) {
@@ -113,17 +115,17 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 		}
 
 		const homeCount = await UserModel.countDocuments({ member: true, vis: false })
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-home-count')
 			.exec();
 		const visitorCount = await UserModel.countDocuments({ member: true, vis: true })
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-visitor-count')
 			.exec();
 		const ratingCounts = await UserModel.aggregate([
 			{ $match: { member: true } },
 			{ $group: { _id: '$rating', count: { $sum: 1 } } },
 			{ $sort: { _id: -1 } },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-rating-counts')
 			.exec();
 
 		for (const item of ratingCounts) {
@@ -230,7 +232,7 @@ router.get(
 				{ $sort: { year: -1, month: -1 } },
 				{ $limit: 12 },
 			])
-				.cache('10 minutes')
+				.cache('10 minutes', 'stats-ins-sessions')
 				.exec();
 
 			for (const item of sessions) {
@@ -382,7 +384,7 @@ router.get(
 					select: 'expirationDate',
 				})
 				.lean({ virtuals: true })
-				.cache('10 minutes')
+				.cache('10 minutes', `stats-activity-users-${period}-${year}`)
 				.exec();
 
 			const [activityReduced, trainingRequests, trainingSessions, obsReduced] = await Promise.all([
@@ -404,7 +406,7 @@ router.get(
 					{ $match: { position: { $exists: true, $not: /_OBS$/ } } },
 					{ $group: { _id: '$cid', totalTime: { $sum: '$totalTime' } } },
 				])
-					.cache('10 minutes')
+					.cache('10 minutes', `stats-activity-hours-${period}-${year}`)
 					.exec(),
 				TrainingRequestModel.aggregate([
 					{
@@ -414,7 +416,7 @@ router.get(
 					},
 					{ $group: { _id: '$studentCid', totalRequests: { $sum: 1 } } },
 				])
-					.cache('10 minutes')
+					.cache('10 minutes', `stats-activity-requests-${period}-${year}`)
 					.exec(),
 				TrainingSessionModel.aggregate([
 					{
@@ -424,7 +426,7 @@ router.get(
 					},
 					{ $group: { _id: '$studentCid', totalSessions: { $sum: 1 } } },
 				])
-					.cache('10 minutes')
+					.cache('10 minutes', `stats-activity-sessions-${period}-${year}`)
 					.exec(),
 				ControllerHoursModel.aggregate([
 					{
@@ -444,7 +446,7 @@ router.get(
 					{ $match: { position: { $exists: true, $regex: /_OBS$/ } } },
 					{ $group: { _id: '$cid', totalTime: { $sum: '$totalTime' } } },
 				])
-					.cache('10 minutes')
+					.cache('10 minutes', `stats-activity-obs-${period}-${year}`)
 					.exec(),
 			]);
 

@@ -181,9 +181,7 @@ router.put(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const staffingRequest = await StaffingRequestModel.findById(req.params['id'])
-				.cache('1 minute', `staffing-request-${req.params['id']}`)
-				.exec();
+			const staffingRequest = await StaffingRequestModel.findById(req.params['id']).exec();
 
 			if (!staffingRequest) {
 				throwNotFoundException('Staffing Request Not Found');
@@ -249,9 +247,7 @@ router.delete(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const staffingRequest = await StaffingRequestModel.findById(req.params['id'])
-				.cache('1 minute', `staffing-request-${req.params['id']}`)
-				.exec();
+			const staffingRequest = await StaffingRequestModel.findById(req.params['id']).exec();
 
 			if (!staffingRequest) {
 				throwNotFoundException('Staffing Request Not Found');
