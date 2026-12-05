@@ -32,6 +32,50 @@ const months = [
 	'December',
 ];
 
+interface MonthBucket {
+	_id: { year: number; month: number };
+	month: string;
+	year: number;
+	total: number;
+}
+
+/**
+ * Builds the 12 month buckets for a dashboard series in UTC, newest first, so the
+ * buckets always agree with the `$month`/`$year` aggregation stage regardless of
+ * the host timezone.
+ */
+function monthBuckets<T extends object>(extra: T): (MonthBucket & T)[] {
+	return Array.from({ length: 12 }, (_, i) => {
+		const date = DateTime.utc().startOf('month').minus({ months: i });
+
+		return {
+			_id: { year: date.year, month: date.month },
+			month: months[date.month] ?? '',
+			year: date.year,
+			total: 0,
+			...extra,
+		};
+	});
+}
+
+/**
+ * Joins an aggregation result onto the UTC month buckets by year/month key instead
+ * of splicing placeholders into the source array, which keeps the series at exactly
+ * 12 entries with no missing or duplicated months.
+ */
+function fillMonthBuckets<T extends object>(
+	rows: readonly { _id: { year: number; month: number } }[],
+	extra: T,
+): (MonthBucket & T)[] {
+	const byKey = new Map(rows.map((row) => [`${row._id.year}-${row._id.month}`, row]));
+
+	return monthBuckets(extra).map((bucket) => {
+		const match = byKey.get(`${bucket._id.year}-${bucket._id.month}`);
+
+		return match ? { ...bucket, ...match } : bucket;
+	});
+}
+
 //#region Dashboards
 router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next: NextFunction) => {
 	try {
@@ -132,57 +176,14 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 			item.rating = zau.ratingsShort[item._id];
 		}
 
-		const now = new Date();
-		for (let i = 0; i < 12; i++) {
-			const month = new Date(now.getFullYear(), now.getMonth(), 1);
-			month.setMonth(now.getMonth() - i);
-
-			const hoursData = hours[i];
-			if (
-				!hoursData ||
-				!hoursData._id ||
-				!hoursData._id.year ||
-				!hoursData._id.month ||
-				hoursData._id.year !== month.getFullYear() ||
-				hoursData._id.month !== month.getMonth() + 1
-			) {
-				hours.splice(i, 0, {
-					_id: {
-						year: month.getFullYear(),
-						month: month.getMonth() + 1,
-					},
-					total: 0,
-					month: months[month.getMonth() + 1],
-					year: month.getFullYear(),
-				});
-			}
-
-			const feedbackData = feedback[i];
-			if (
-				!feedbackData ||
-				!feedbackData._id ||
-				!feedbackData._id.year ||
-				!feedbackData._id.month ||
-				feedbackData._id.year !== month.getFullYear() ||
-				feedbackData._id.month !== month.getMonth() + 1
-			) {
-				feedback.splice(i, 0, {
-					_id: {
-						year: month.getFullYear(),
-						month: month.getMonth() + 1,
-					},
-					total: 0,
-					month: months[month.getMonth() + 1],
-					year: month.getFullYear(),
-				});
-			}
-		}
+		const hoursSeries = fillMonthBuckets(hours, {});
+		const feedbackSeries = fillMonthBuckets(feedback, {});
 
 		return res.status(status.OK).json({
-			totalTime: totalTime[0] ? Math.round(totalTime[0].total / 1000) : 1,
-			totalSessions: sessionCount[0] ? Math.round(sessionCount[0].total) : 1,
-			feedback: feedback.slice(0, 12).reverse(),
-			hours: hours.slice(0, 12).reverse(),
+			totalTime: totalTime[0] ? Math.round(totalTime[0].total / 1000) : 0,
+			totalSessions: sessionCount[0] ? Math.round(sessionCount[0].total) : 0,
+			feedback: feedbackSeries.reverse(),
+			hours: hoursSeries.reverse(),
 			counts: {
 				home: homeCount,
 				vis: visitorCount,
@@ -239,35 +240,8 @@ router.get(
 				item.month = months[item.month];
 			}
 
-			const now = new Date();
-			for (let i = 0; i < 12; i++) {
-				const month = new Date(now.getFullYear(), now.getMonth(), 1);
-				month.setMonth(now.getMonth() - i);
-
-				const sessionData = sessions[i];
-				if (
-					!sessionData ||
-					!sessionData._id ||
-					!sessionData._id.year ||
-					!sessionData._id.month ||
-					sessionData._id.year !== month.getFullYear() ||
-					sessionData._id.month !== month.getMonth() + 1
-				) {
-					sessions.splice(i, 0, {
-						_id: {
-							year: month.getFullYear(),
-							month: month.getMonth() + 1,
-						},
-						total: 0,
-						month: months[month.getMonth() + 1],
-						year: month.getFullYear(),
-						totalTime: 0,
-					});
-				}
-			}
-
 			return res.status(status.OK).json({
-				sessions: sessions.slice(0, 12).reverse(),
+				sessions: fillMonthBuckets(sessions, { totalTime: 0 }).reverse(),
 			});
 		} catch (e) {
 			return next(e);
