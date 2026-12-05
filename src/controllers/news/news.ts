@@ -102,7 +102,10 @@ router.get('/:slug', async (req: Request, res: Response, next: NextFunction) => 
 			throwBadRequestException('Invalid slug');
 		}
 
-		const newsItem = await NewsModel.findOne({ uriSlug: req.params['slug'] })
+		const newsItem = await NewsModel.findOne({
+			uriSlug: req.params['slug'],
+			deleted: { $ne: true },
+		})
 			.populate('user', 'fname lname')
 			.lean()
 			.cache('10 minutes', `news-${req.params['slug']}`)
@@ -129,7 +132,10 @@ router.patch(
 			}
 
 			const { title, content } = req.body;
-			const newsItem = await NewsModel.findOne({ uriSlug: req.params['slug'] })
+			const newsItem = await NewsModel.findOne({
+				uriSlug: req.params['slug'],
+				deleted: { $ne: true },
+			})
 				.cache('10 minutes', `news-${req.params['slug']}`)
 				.exec();
 			if (!newsItem) {
@@ -178,7 +184,10 @@ router.delete(
 				throwBadRequestException('Invalid slug');
 			}
 
-			const newsItem = await NewsModel.findOne({ uriSlug: req.params['slug'] })
+			const newsItem = await NewsModel.findOne({
+				uriSlug: req.params['slug'],
+				deleted: { $ne: true },
+			})
 				.cache('10 minutes', `news-${req.params['slug']}`)
 				.exec();
 			if (!newsItem) {
