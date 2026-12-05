@@ -32,8 +32,6 @@ const months = [
 	'December',
 ];
 
-let testUserCID = 0;
-
 //#region Dashboards
 router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next: NextFunction) => {
 	try {
@@ -132,7 +130,6 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 			item.rating = zau.ratingsShort[item._id];
 		}
 
-		// Normalize data
 		const now = new Date();
 		for (let i = 0; i < 12; i++) {
 			const month = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -240,7 +237,6 @@ router.get(
 				item.month = months[item.month];
 			}
 
-			// Normalize data
 			const now = new Date();
 			for (let i = 0; i < 12; i++) {
 				const month = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -279,8 +275,24 @@ router.get(
 //#endregion
 
 //#region Controller Activity Page
-function isExempt(user: IUser, startOfPeriod: Date) {
-	if (user.cid === testUserCID) {
+// Dev-only tracing target for /activity; never active in production.
+function resolveDebugCid(req: Request): number {
+	if (!zau.isDev) return 0;
+
+	const raw = req.query['debugCid'] ?? req.query['cid'] ?? process.env['STATS_DEBUG_CID'];
+	const cid = Number(raw);
+
+	return Number.isInteger(cid) && cid > 0 ? cid : 0;
+}
+
+function isDebugUser(cid: number, debugCid: number): boolean {
+	return debugCid !== 0 && cid === debugCid;
+}
+
+function isExempt(user: IUser, startOfPeriod: Date, debugCid = 0) {
+	const debug = isDebugUser(user.cid, debugCid);
+
+	if (debug) {
 		console.log(`Checking exemption for test user ${user.cid}`);
 		console.log(
 			`User joinDate: ${user.joinDate}, Start of ${zau.activity.period.unit}: ${startOfPeriod}`,
@@ -288,7 +300,7 @@ function isExempt(user: IUser, startOfPeriod: Date) {
 	}
 
 	if (user.joinDate && user.joinDate >= startOfPeriod) {
-		if (user.cid === testUserCID) {
+		if (debug) {
 			console.log(
 				`Test user ${user.cid} is exempt: joined during the ${zau.activity.period.unit}.`,
 			);
@@ -297,14 +309,14 @@ function isExempt(user: IUser, startOfPeriod: Date) {
 	}
 
 	if (user.certificationDate && Array.isArray(user.certificationDate)) {
-		if (user.cid === testUserCID) {
+		if (debug) {
 			console.log(`CertificationDates for test user ${user.cid}:`, user.certificationDate);
 		}
 
 		const promotedToS1 = user.certificationDate.some((cert) => {
 			const gainedDate = cert.gainedDate;
 
-			if (user.cid === testUserCID) {
+			if (debug) {
 				console.log(`Cert code: ${cert.code}, Gained Date: ${gainedDate}`);
 			}
 
@@ -312,20 +324,18 @@ function isExempt(user: IUser, startOfPeriod: Date) {
 		});
 
 		if (promotedToS1) {
-			if (user.cid === testUserCID) {
+			if (debug) {
 				console.log(
 					`Test user ${user.cid} is exempt: promoted from OBS to S1 during the ${zau.activity.period.unit}.`,
 				);
 			}
 			return true;
 		}
-	} else {
-		if (user.cid === testUserCID) {
-			console.log(`Test user ${user.cid} has no valid certificationDate array.`);
-		}
+	} else if (debug) {
+		console.log(`Test user ${user.cid} has no valid certificationDate array.`);
 	}
 
-	if (user.cid === testUserCID) console.log(`Test user ${user.cid} is not exempt.`);
+	if (debug) console.log(`Test user ${user.cid} is not exempt.`);
 	return false;
 }
 
@@ -343,19 +353,14 @@ interface UserDataMap {
 	[key: number]: UserDataEntry;
 }
 
-// Main activity API endpoint
 router.get(
 	'/activity',
 	getUser,
 	hasRole(['atm', 'datm', 'ta', 'wm']),
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			//console.log('Start processing /activity endpoint');
-			if (req.query['cid']) {
-				testUserCID = parseInt(req.query['cid'] as string, 10);
-			}
+			const debugCid = resolveDebugCid(req);
 
-			// SECTION: Get Period & Year
 			const period =
 				parseInt(req.query['period'] as string) || zau.activity.period.periodFromDate();
 			const year = parseInt(req.query['year'] as string, 10) || DateTime.utc().year;
@@ -365,8 +370,6 @@ router.get(
 				`${zau.activity.period.unit}: ${period}, Year: ${year}, Start: ${startofPeriod}, End: ${endOfPeriod}`,
 			);
 
-			// SECTION: Fetch Users Data
-			//console.log('Fetching users...');
 			const users = await UserModel.find({ member: true })
 				.select(
 					'fname lname cid oi vis rating isStaff certCodes createdAt roleCodes certCodes joinDate certificationDate absence',
@@ -382,10 +385,6 @@ router.get(
 				.cache('10 minutes')
 				.exec();
 
-			//console.log(`Fetched ${users.length} users`);
-
-			// SECTION: Fetch & Process Activity and Training Data
-			//console.log('Fetching activity and training data...');
 			const [activityReduced, trainingRequests, trainingSessions, obsReduced] = await Promise.all([
 				ControllerHoursModel.aggregate([
 					{
@@ -449,7 +448,6 @@ router.get(
 					.exec(),
 			]);
 
-			// Convert activity data into lookup objects for quick access
 			const activityMap = Object.fromEntries(
 				activityReduced.map(({ _id, totalTime }) => [_id, totalTime]),
 			);
@@ -461,21 +459,17 @@ router.get(
 			);
 			const obsMap = Object.fromEntries(obsReduced.map(({ _id, totalTime }) => [_id, totalTime]));
 
-			//console.log('Activity and training data mapped');
-
-			// SECTION: Classify Users
-			//console.log('Classifying users...');
 			const userData: UserDataMap = {};
 
 			for (const user of users) {
-				if (user.cid === testUserCID) console.log(`Processing test user: ${user.cid}`);
+				if (isDebugUser(user.cid, debugCid)) console.log(`Processing test user: ${user.cid}`);
 
 				const totalTime = activityMap[user.cid] || 0;
 				const totalRequests = trainingRequestsMap[user.cid] || 0;
 				const totalSessions = trainingSessionsMap[user.cid] || 0;
 				const obsTime = user.rating === 1 ? obsMap[user.cid] || 0 : 0;
 
-				const exempt = isExempt(user as unknown as IUser, startofPeriod);
+				const exempt = isExempt(user as unknown as IUser, startofPeriod, debugCid);
 				const protectedStatus =
 					user.isStaff ||
 					[1202744].includes(user.cid) ||
@@ -493,13 +487,13 @@ router.get(
 				};
 			}
 
-			// SECTION: Apply "Too Low" Checks (Now That All Data is Gathered)
 			Object.keys(userData).forEach((cid) => {
 				const user = userData[parseInt(cid, 10)]!;
 
 				let tooLow = false; // Default: user has enough activity
+				const debug = isDebugUser(user.cid, debugCid);
 
-				if (user.cid === testUserCID) {
+				if (debug) {
 					console.log(`\n🔍 Checking "tooLow" for Test User ${cid}`);
 					console.log(`Total Time: ${user.totalTime}s`);
 					console.log(`Total Sessions: ${user.totalSessions}`);
@@ -510,14 +504,13 @@ router.get(
 					}
 				}
 
-				// Apply tooLow checks
 				if (!user.exempt) {
 					if (user.rating === 1) {
 						if (
 							user.obsTime < zau.activity.requirements.observer.seconds &&
 							user.totalSessions < zau.activity.requirements.observer.trainingSessions
 						) {
-							if (user.cid === testUserCID) {
+							if (debug) {
 								console.log(
 									`❌ Test User ${cid} flagged tooLow: obsTime (${user.totalTime}s) is less than ${zau.activity.requirements.observer.hours} ${zau.activity.requirements.unit}`,
 								);
@@ -525,29 +518,24 @@ router.get(
 							tooLow = true;
 						}
 					} else if (user.totalTime < zau.activity.requirements.controller.seconds) {
-						if (user.cid === testUserCID) {
+						if (debug) {
 							console.log(
 								`❌ Test User ${cid} flagged tooLow: totalTime (${user.totalTime}s) is less than ${zau.activity.requirements.controller.hours} ${zau.activity.requirements.unit}`,
 							);
 						}
 						tooLow = true;
 					}
-				} else {
-					if (user.cid === testUserCID) {
-						console.log(`✅ Test User ${cid} is exempt, skipping tooLow checks.`);
-					}
+				} else if (debug) {
+					console.log(`✅ Test User ${cid} is exempt, skipping tooLow checks.`);
 				}
 
 				userData[parseInt(cid, 10)]!.tooLow = tooLow;
 
-				if (user.cid === testUserCID) {
+				if (debug) {
 					console.log(`✅ Final "tooLow" status for Test User ${cid}: ${tooLow}`);
 				}
 			});
 
-			//console.log('Final checks applied, returning data');
-
-			// SECTION: Return Final Data
 			res.status(status.OK).json({
 				activity: Object.values(userData),
 				activityPeriod: period,
