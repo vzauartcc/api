@@ -7,7 +7,7 @@ import {
 	throwNotFoundException,
 	throwTooManyRequestsException,
 } from '../../helpers/errors.js';
-import { sendMail } from '../../helpers/mailer.js';
+import { sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCacheKeys } from '../../helpers/redis.js';
 import { isManagement } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
@@ -288,7 +288,7 @@ async function getGdrpData(cid: number) {
 
 	const gzBuffer = zlib.gzipSync(Buffer.concat(tarChunks), { level: 9 });
 
-	sendMail({
+	await sendMailAndWait({
 		to: user!.email,
 		subject: 'GDRP Right to Access Request Serviced',
 		template: 'gdrpRequest',

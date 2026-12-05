@@ -7,7 +7,7 @@ import {
 	throwNotFoundException,
 	throwTooManyRequestsException,
 } from '../../helpers/errors.js';
-import { sendMail } from '../../helpers/mailer.js';
+import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
@@ -300,7 +300,7 @@ router.post(
 				throwNotFoundException('Instructor Not Found');
 			}
 
-			sendMail({
+			await sendMailAndWait({
 				to: '', // Hide student and instructor emails
 				bcc: `${student.email}, ${instructor.email}`,
 				subject: 'Training Request Taken | Chicago ARTCC',
@@ -327,7 +327,7 @@ router.post(
 						hourCycle: 'h23',
 					}),
 				},
-			});
+			}).catch(() => {});
 
 			return res.status(status.OK).json();
 		} catch (e) {

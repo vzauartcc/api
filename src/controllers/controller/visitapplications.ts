@@ -6,7 +6,7 @@ import {
 	throwInternalServerErrorException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
-import { sendMail } from '../../helpers/mailer.js';
+import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
 import { vatusaApi, type IVisitingStatus } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { isManagement } from '../../middleware/auth.js';
@@ -120,10 +120,6 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 		});
 		sendMail({
 			to: 'atm@zauartcc.org, datm@zauartcc.org',
-			from: {
-				name: 'Chicago ARTCC',
-				address: 'no-reply@zauartcc.org',
-			},
 			subject: `New Visiting Application: ${req.user.name} | Chicago ARTCC`,
 			template: 'staffNewVisit',
 			context: {
@@ -256,14 +252,18 @@ router.patch(
 			await user.save();
 			clearUserCache(user.cid);
 
-			sendMail({
-				to: user.email,
-				subject: `Visiting Application Accepted | Chicago ARTCC`,
-				template: 'visitAccepted',
-				context: {
-					name: `${user.name}`,
-				},
-			});
+			try {
+				await sendMailAndWait({
+					to: user.email,
+					subject: `Visiting Application Accepted | Chicago ARTCC`,
+					template: 'visitAccepted',
+					context: {
+						name: `${user.name}`,
+					},
+				});
+			} catch {
+				message = [message, 'The notification email could not be sent.'].filter(Boolean).join(' ');
+			}
 
 			DossierModel.create({
 				by: req.user.cid,

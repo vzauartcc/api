@@ -40,8 +40,25 @@ transport.use(
 	}),
 );
 
-export function sendMail(opts: CustomMailOptions) {
-	if (!process.env['EMAIL_PASSWORD']) return;
+export function sendMail(opts: CustomMailOptions): void {
+	void sendMailAndWait(opts).catch(() => {});
+}
 
-	transport.sendMail({ ...opts, from: 'no-reply@zauartcc.org' });
+export async function sendMailAndWait(opts: CustomMailOptions): Promise<void> {
+	if (!process.env['EMAIL_PASSWORD']) {
+		console.warn('sendMail skipped: EMAIL_PASSWORD is not set');
+		return;
+	}
+
+	try {
+		await transport.sendMail({ from: 'no-reply@zauartcc.org', ...opts });
+	} catch (err) {
+		console.error('sendMail failed', {
+			to: opts.to,
+			bcc: opts.bcc,
+			subject: opts.subject,
+			err,
+		});
+		throw err;
+	}
 }
