@@ -210,12 +210,16 @@ router.post(
 				throwBadRequestException('Student Not Found');
 			}
 
+			// Include soft-deleted attempts so attempt numbers are never reused.
 			const attempts = await ExamAttemptModel.find({ examId: id, student: student.cid })
+				.sort({ attemptNumber: 'desc' })
 				.lean({ virtuals: true })
 				.exec();
+
+			const activeAttempts = attempts.filter((attempt) => attempt.deleted !== true);
 			if (
-				attempts.length > 0 &&
-				attempts.some(
+				activeAttempts.length > 0 &&
+				activeAttempts.some(
 					(attempt) =>
 						(attempt.endTime &&
 							attempt.endTime.getTime() >= Date.now() - 25 * 60 * 60 * 1000 &&
@@ -235,7 +239,7 @@ router.post(
 				student: req.body.cid,
 				questionOrder: shuffleArray(availableQuestions),
 				responses: [],
-				attemptNumber: attempts.length + 1,
+				attemptNumber: (attempts[0]?.attemptNumber ?? 0) + 1,
 				status: 'not_started',
 			});
 

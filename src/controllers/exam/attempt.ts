@@ -8,6 +8,7 @@ import {
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
+import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { ExamAttemptModel, type IExamAttempt } from '../../models/examAttempt.js';
 import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
@@ -314,13 +315,23 @@ router.delete(
 				throwBadRequestException('Invalid Exam Attempt ID.');
 			}
 
-			const attempt = await ExamAttemptModel.findOneAndDelete({
+			const attempt = await ExamAttemptModel.findOne({
 				_id: req.params['id'],
 				status: { $nin: ['completed', 'timed_out'] },
-			});
+				deleted: { $ne: true },
+			}).exec();
 			if (!attempt) {
 				throwNotFoundException('Exam Attempt Not Found.');
 			}
+
+			await attempt.delete();
+
+			await DossierModel.create({
+				by: req.user.cid,
+				affected: attempt.student,
+				action: `%b deleted exam attempt ${attempt.attemptNumber} for %a`,
+				actionType: ACTION_TYPE.DELETE_EXAM_ATTEMPT,
+			});
 
 			await clearCachePrefix('exam-attempt');
 
