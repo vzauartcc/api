@@ -1,12 +1,11 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwNotFoundException,
 	throwTooManyRequestsException,
 } from '../../helpers/errors.js';
 import { sendMail } from '../../helpers/mailer.js';
-import { clearCachePrefix } from '../../helpers/redis.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isEventsTeam } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -15,13 +14,29 @@ import status from '../../types/status.js';
 
 const router = Router();
 
+const COUNT_CACHE_PREFIX = 'count-staffing-requests';
+const LIST_CACHE_PREFIX = 'staffing-requests';
+
+const COUNT_ALL_CACHE_KEY = `${COUNT_CACHE_PREFIX}-all`;
+const COUNT_UPCOMING_CACHE_KEY = `${COUNT_CACHE_PREFIX}-upcoming`;
+const pendingCountCacheKey = (cid: number | string) => `${COUNT_CACHE_PREFIX}-pending-${cid}`;
+
+const invalidateStaffingRequestCaches = async (staffingRequestId?: string) => {
+	await clearCachePrefix(COUNT_CACHE_PREFIX);
+	await clearCachePrefix(LIST_CACHE_PREFIX);
+
+	if (staffingRequestId) {
+		await clearCacheKey(`staffing-request-${staffingRequestId}`);
+	}
+};
+
 router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const page = +(req.query['page'] as string) || 1;
 		const limit = +(req.query['limit'] as string) || 10;
 
 		const count = await StaffingRequestModel.countDocuments({ deleted: false })
-			.cache('5 minutes', 'count-staffing-requests')
+			.cache('5 minutes', COUNT_ALL_CACHE_KEY)
 			.exec();
 		let requests: any[] = [];
 
@@ -51,7 +66,7 @@ router.get('/upcoming', async (req: Request, res: Response, next: NextFunction) 
 			accepted: true,
 			date: { $gte: Date.now() },
 		})
-			.cache('5 minutes', 'count-staffing-requests')
+			.cache('5 minutes', COUNT_UPCOMING_CACHE_KEY)
 			.exec();
 		let requests: any[] = [];
 
@@ -111,7 +126,7 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 			name: req.user.name,
 			email: req.user.email,
 		})
-			.cache('5 minutes', `staffing-requests-submitted-${req.body.email}`)
+			.cache('5 minutes', pendingCountCacheKey(req.user.cid))
 			.exec();
 
 		if (count >= 3) {
@@ -131,8 +146,7 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 			accepted: false,
 		});
 
-		await getCacheInstance().clear(`count-staffing-requests`);
-		await clearCachePrefix('staffing-requests');
+		await invalidateStaffingRequestCaches();
 
 		// Send an email notification to the specified email address
 		sendMail({
@@ -185,8 +199,7 @@ router.put(
 			staffingRequest.accepted = req.body.accepted;
 
 			await staffingRequest.save();
-			await getCacheInstance().clear(`staffing-request-${staffingRequest.id}`);
-			await clearCachePrefix('staffing-requests');
+			await invalidateStaffingRequestCaches(staffingRequest.id);
 
 			if (req.body.accepted) {
 				sendMail({
@@ -245,8 +258,7 @@ router.delete(
 			}
 
 			await staffingRequest.delete();
-			await getCacheInstance().clear(`staffing-request-${staffingRequest.id}`);
-			await clearCachePrefix('staffing-requests');
+			await invalidateStaffingRequestCaches(staffingRequest.id);
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {

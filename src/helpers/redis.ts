@@ -77,6 +77,17 @@ export async function clearCacheKeys() {
 	}
 }
 
+// ts-cache-mongoose's `clear(key)` ignores its argument and flushes the whole cache database.
+export async function clearCacheKey(key: string) {
+	if (!cache) return;
+
+	const count = await cache.del(`cache-mongoose:${key}`);
+
+	if (count > 0) {
+		console.log(`Cleared cache entry "${key}"`);
+	}
+}
+
 export async function clearCachePrefix(prefix: string) {
 	if (!cache) return;
 
