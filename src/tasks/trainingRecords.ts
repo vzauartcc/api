@@ -27,7 +27,8 @@ interface IVatusaTrainingRecords {
 
 export async function syncVatusaTrainingRecords() {
 	if (!process.env['VATUSA_API_KEY']) {
-		console.log('Skipping VATUSA Training Records sync due to no VATUSA API KEY.');
+		console.warn('Skipping VATUSA Training Records sync: VATUSA_API_KEY is not set.');
+		return;
 	}
 
 	try {
