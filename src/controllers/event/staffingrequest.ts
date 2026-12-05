@@ -30,7 +30,7 @@ const invalidateStaffingRequestCaches = async (staffingRequestId?: string) => {
 	}
 };
 
-router.get('/', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/', getUser, isEventsTeam, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const page = +(req.query['page'] as string) || 1;
 		const limit = +(req.query['limit'] as string) || 10;
@@ -46,7 +46,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 				.limit(limit)
 				.sort({ date: 'desc' })
 				.lean()
-				.cache('10 minutes', `staffing-requests-${page}-${limit}`)
+				.cache('10 minutes', `staffing-requests-events-team-${page}-${limit}`)
 				.exec();
 		}
 
@@ -56,7 +56,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	}
 });
 
-router.get('/upcoming', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const page = +(req.query['page'] as string) || 1;
 		const limit = +(req.query['limit'] as string) || 10;
@@ -76,11 +76,12 @@ router.get('/upcoming', async (req: Request, res: Response, next: NextFunction) 
 				accepted: true,
 				date: { $gte: Date.now() },
 			})
+				.select('-name -email')
 				.skip(limit * (page - 1))
 				.limit(limit)
 				.sort({ date: 'desc' })
 				.lean()
-				.cache('10 minutes', `staffing-requests-upcoming-${page}-${limit}`)
+				.cache('10 minutes', `staffing-requests-upcoming-public-${page}-${limit}`)
 				.exec();
 		}
 
@@ -90,24 +91,29 @@ router.get('/upcoming', async (req: Request, res: Response, next: NextFunction) 
 	}
 });
 
-router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		if (!req.params['id'] || req.params['id'] === 'undefined') {
-			throwBadRequestException('Invalid ID');
-		}
+router.get(
+	'/:id',
+	getUser,
+	isEventsTeam,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			if (!req.params['id'] || req.params['id'] === 'undefined') {
+				throwBadRequestException('Invalid ID');
+			}
 
-		const staffingRequest = await StaffingRequestModel.findById(req.params['id'])
-			.cache('10 minutes', `staffing-request-${req.params['id']}`)
-			.exec();
+			const staffingRequest = await StaffingRequestModel.findById(req.params['id'])
+				.cache('10 minutes', `staffing-request-${req.params['id']}`)
+				.exec();
 
-		if (!staffingRequest) {
-			throwNotFoundException('Staffing Request Not Found');
+			if (!staffingRequest) {
+				throwNotFoundException('Staffing Request Not Found');
+			}
+			return res.status(status.OK).json(staffingRequest);
+		} catch (e) {
+			return next(e);
 		}
-		return res.status(status.OK).json(staffingRequest);
-	} catch (e) {
-		return next(e);
-	}
-});
+	},
+);
 
 router.post('/', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	// Submit staffing request
