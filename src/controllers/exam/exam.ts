@@ -233,6 +233,9 @@ router.post(
 			}
 
 			const availableQuestions = exam.questions.filter((q) => q.isActive);
+			if (availableQuestions.length === 0) {
+				throwBadRequestException('This exam has no active questions');
+			}
 
 			const attempt = await ExamAttemptModel.create({
 				examId: exam._id,

@@ -379,7 +379,8 @@ export async function submitExam(attempt: IExamAttempt, timedOut: boolean) {
 		return { ...response, isCorrect };
 	});
 
-	const score = Math.round((correctAnswers / questions.length) * 100);
+	const totalQuestions = questions.length;
+	const score = totalQuestions === 0 ? 0 : Math.round((correctAnswers / totalQuestions) * 100);
 	const passed = score >= 80;
 
 	attempt.responses = scoredResponses;
