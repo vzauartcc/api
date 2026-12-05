@@ -328,8 +328,8 @@ router.get('/sessions', getUser, async (req: Request, res: Response, next: NextF
 //#region Notifications
 router.get('/notifications', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 10;
+		const page = Math.max(1, +(req.query['page'] as string) || 1);
+		const limit = Math.min(100, Math.max(1, +(req.query['limit'] as string) || 10));
 
 		const unread = await NotificationModel.countDocuments({
 			deleted: false,
@@ -354,7 +354,7 @@ router.get('/notifications', getUser, async (req: Request, res: Response, next: 
 			.limit(limit)
 			.sort({ createdAt: 'desc' })
 			.lean()
-			.cache('10 minutes', `notifications-${req.user.cid}-${page}`)
+			.cache('10 minutes', `notifications-${req.user.cid}-${page}-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({
