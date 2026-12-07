@@ -11,18 +11,20 @@ export interface IStaffingRequest extends SoftDeleteDocument, ITimestamps {
 	route: string;
 	description?: string;
 	accepted: boolean;
+	acceptedAt?: Date;
 }
 
 const StaffingRequestSchema = new Schema<IStaffingRequest>(
 	{
-		vaName: { type: String, required: true },
-		name: { type: String, required: true },
-		email: { type: String, required: true },
+		vaName: { type: String, required: true, maxlength: 100 },
+		name: { type: String, required: true, maxlength: 200 },
+		email: { type: String, required: true, maxlength: 320 },
 		date: { type: Date, required: true },
-		pilots: { type: Number, required: true },
-		route: { type: String, required: true },
-		description: { type: String },
+		pilots: { type: Number, required: true, min: 1, max: 1000 },
+		route: { type: String, required: true, maxlength: 200 },
+		description: { type: String, maxlength: 5000 },
 		accepted: { type: Boolean, default: false, required: true },
+		acceptedAt: { type: Date, select: false },
 	},
 	{ timestamps: true, collection: 'staffingRequests' },
 );
