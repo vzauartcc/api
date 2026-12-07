@@ -70,11 +70,14 @@ export async function isUserValid(req: Request, options: { allowRemoved?: boolea
 			algorithms: ['HS256'],
 		}) as UserPayload;
 
-		if (!Number.isInteger(decoded.cid) || decoded.cid <= 0) {
+		// VATSIM returns the cid as a string; tokens minted from it carry a string.
+		const cid = Number(decoded.cid);
+
+		if (!Number.isInteger(cid) || cid <= 0) {
 			return false;
 		}
 
-		const user = await UserModel.findOne({ cid: decoded.cid })
+		const user = await UserModel.findOne({ cid })
 			.populate([
 				{
 					path: 'roles',
@@ -84,7 +87,7 @@ export async function isUserValid(req: Request, options: { allowRemoved?: boolea
 				},
 			])
 			.lean({ virtuals: true })
-			.cache('2 minutes', `auth-${decoded.cid}`)
+			.cache('2 minutes', `auth-${cid}`)
 			.exec();
 
 		if (!user) {

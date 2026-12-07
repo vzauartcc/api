@@ -241,13 +241,18 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 			throwBadRequestException('All VATSIM data must be authorized');
 		}
 
-		let user = await UserModel.findOne({ cid: userData.cid })
-			.cache('10 minutes', `user-${userData.cid}`)
+		const cid = Number(userData.cid);
+		if (!Number.isInteger(cid) || cid <= 0) {
+			throwBadRequestException('Invalid CID returned by VATSIM');
+		}
+
+		let user = await UserModel.findOne({ cid })
+			.cache('10 minutes', `user-${cid}`)
 			.exec();
 
 		if (!user) {
 			user = await UserModel.create({
-				cid: userData.cid,
+				cid,
 				fname: userData.firstName,
 				lname: userData.lastName,
 				email: userData.email,
@@ -263,7 +268,7 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 
 		clearUserCache(user.cid);
 
-		const apiToken = jwt.sign({ cid: userData.cid }, process.env['JWT_SECRET']!, {
+		const apiToken = jwt.sign({ cid }, process.env['JWT_SECRET']!, {
 			expiresIn: '30d',
 		});
 
