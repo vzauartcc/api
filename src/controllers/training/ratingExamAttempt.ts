@@ -7,6 +7,7 @@ import {
 	throwNotFoundException,
 } from '../../helpers/errors.js';
 import { clearCacheKey } from '../../helpers/redis.js';
+import { parsePagination, requireCid } from '../../helpers/validation.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExam } from '../../models/ratingExam.js';
@@ -18,6 +19,9 @@ import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
 
 const router = Router();
+
+const STUDENT_CIDS_CACHE_KEY = 'rating-attempt-student-cids';
+const STUDENTS_CACHE_KEY = 'rating-attempt-students';
 
 const createAttemptValidation = [
 	body('studentCid')
@@ -77,8 +81,7 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			const page = +(req.query['page'] as string) || 1;
-			const limit = +(req.query['limit'] as string) || 10;
+			const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 			const ratingExamId = (req.query['exam'] as string) || '';
 			const student = +(req.query['user'] as string) || 0;
 
@@ -118,11 +121,14 @@ router.get(
 					.exec();
 			}
 
-			const studentCids = await RatingExamAttemptModel.distinct('studentCid').exec();
+			const studentCids = await RatingExamAttemptModel.distinct('studentCid')
+				.cache('1 minute', STUDENT_CIDS_CACHE_KEY)
+				.exec();
 
 			const students = await UserModel.find({ cid: { $in: studentCids } })
 				.select('fname lname cid')
 				.lean()
+				.cache('1 minute', STUDENTS_CACHE_KEY)
 				.exec();
 
 			return res.status(status.OK).json({
@@ -138,9 +144,9 @@ router.get(
 
 router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const { cid } = req.params;
+		const cid = requireCid(req.params['cid']);
 
-		if (Number(cid) !== req.user.cid) {
+		if (cid !== req.user.cid) {
 			if (!req.user.isInstructor) {
 				throwForbiddenException("You are not authorized to view this user's exam attempts.");
 			}
@@ -284,6 +290,8 @@ router.post(
 			});
 
 			await clearCacheKey(`rating-attempts-${body.studentCid}`);
+			await clearCacheKey(STUDENT_CIDS_CACHE_KEY);
+			await clearCacheKey(STUDENTS_CACHE_KEY);
 
 			return res.status(status.CREATED).json(form);
 		} catch (e) {

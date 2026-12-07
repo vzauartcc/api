@@ -2,7 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { body, validationResult } from 'express-validator';
 import { isValidObjectId } from 'mongoose';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
-import { clearCacheKey } from '../../helpers/redis.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isInstructorAssistant } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExamIndicator } from '../../models/ratingExam.js';
@@ -203,6 +203,7 @@ router.patch(
 
 			await clearCacheKey('rating-exams');
 			await clearCacheKey(`rating-exam-${req.params['id']}`);
+			await clearCachePrefix('rating-attempt');
 
 			return res.status(status.OK).json(form);
 		} catch (e) {
@@ -233,6 +234,7 @@ router.delete(
 
 			await clearCacheKey('rating-exams');
 			await clearCacheKey(`rating-exam-${req.params['id']}`);
+			await clearCachePrefix('rating-attempt');
 
 			return res.status(status.OK).json();
 		} catch (e) {
