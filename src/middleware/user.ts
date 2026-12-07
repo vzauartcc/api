@@ -54,7 +54,7 @@ function setupSentry(req: Request) {
 	Sentry.getCurrentScope().setUser(user);
 }
 
-export async function isUserValid(req: Request) {
+export async function isUserValid(req: Request, options: { allowRemoved?: boolean } = {}) {
 	const cookie = zau.isProd ? 'token' : 'dev-token';
 	const token = req.cookies[cookie];
 	if (!token || token.trim() === '') {
@@ -66,7 +66,13 @@ export async function isUserValid(req: Request) {
 	}
 
 	try {
-		const decoded = jwt.verify(token, process.env['JWT_SECRET']) as UserPayload;
+		const decoded = jwt.verify(token, process.env['JWT_SECRET'], {
+			algorithms: ['HS256'],
+		}) as UserPayload;
+
+		if (!Number.isInteger(decoded.cid) || decoded.cid <= 0) {
+			return false;
+		}
 
 		const user = await UserModel.findOne({ cid: decoded.cid })
 			.populate([
@@ -78,10 +84,14 @@ export async function isUserValid(req: Request) {
 				},
 			])
 			.lean({ virtuals: true })
-			.cache('10 minutes', `auth-${decoded.cid}`)
+			.cache('2 minutes', `auth-${decoded.cid}`)
 			.exec();
 
 		if (!user) {
+			return false;
+		}
+
+		if (!options.allowRemoved && user.removalDate) {
 			return false;
 		}
 

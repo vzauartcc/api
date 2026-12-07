@@ -21,7 +21,12 @@ router.use('/bot', discordBotRouter);
 
 router.get('/user', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		return res.status(status.OK).json(!!req.user.discordInfo?.clientId);
+		const linked = await UserModel.exists({
+			cid: req.user.cid,
+			'discordInfo.clientId': { $ne: null },
+		}).exec();
+
+		return res.status(status.OK).json(!!linked);
 	} catch (e) {
 		return next(e);
 	}

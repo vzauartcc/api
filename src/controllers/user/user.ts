@@ -21,11 +21,7 @@ import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { userOrInternal } from '../../middleware/auth.js';
 import internalAuth from '../../middleware/internalAuth.js';
-import getUser, {
-	authCookieOptions,
-	deleteAuthCookie,
-	type UserPayload,
-} from '../../middleware/user.js';
+import getUser, { authCookieOptions, deleteAuthCookie, isUserValid } from '../../middleware/user.js';
 import oAuth from '../../middleware/vatsim.js';
 import { ControllerHoursModel } from '../../models/controllerHours.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -128,13 +124,17 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 			return res.status(status.UNAUTHORIZED).json({ message: 'Not Logged In' });
 		}
 
-		const decoded = jwt.verify(req.cookies[cookie], process.env['JWT_SECRET']!) as UserPayload;
+		if (!(await isUserValid(req, { allowRemoved: true })) || !req.user) {
+			deleteAuthCookie(req, res);
 
-		const user = await UserModel.findOne({ cid: decoded.cid })
+			return res.status(status.FORBIDDEN).json();
+		}
+
+		const user = await UserModel.findOne({ cid: req.user.cid })
 			.select('-createdAt -updatedAt')
 			.populate('roles absence certifications')
 			.lean({ virtuals: true })
-			.cache('10 minutes', `users-user-${decoded.cid}`)
+			.cache('10 minutes', `users-user-${req.user.cid}`)
 			.exec();
 
 		if (!user) {
@@ -143,7 +143,7 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 			throwNotFoundException('User Not Found');
 		}
 
-		return res.status(status.OK).json(user);
+		return res.status(status.OK).json({ ...user, discordLinked: !!user.discord });
 	} catch (e) {
 		deleteAuthCookie(req, res);
 
@@ -154,7 +154,6 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 router.post('/idsToken', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const idsToken = randomUUID();
-		req.user.idsToken = idsToken;
 
 		await UserModel.findOneAndUpdate({ cid: req.user.cid }, { idsToken }).exec();
 		await clearUserCache(req.user.cid);
@@ -278,12 +277,18 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 	}
 });
 
-router.get('/logout', getUser, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/logout', async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const cookie = zau.isProd ? 'token' : 'dev-token';
 
 		if (!req.cookies[cookie]) {
 			throwUnauthorizedException('Not Logged In');
+		}
+
+		if (!(await isUserValid(req, { allowRemoved: true }))) {
+			deleteAuthCookie(req, res);
+
+			return res.status(status.FORBIDDEN).json();
 		}
 
 		deleteAuthCookie(req, res);
