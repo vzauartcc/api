@@ -391,7 +391,7 @@ interface HoursResponse {
 	activity: ActivityHistory[];
 }
 
-router.get('/stats/:cid', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/stats/:cid', userOrInternal, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		if (
 			!req.params['cid'] ||
@@ -401,9 +401,35 @@ router.get('/stats/:cid', async (req: Request, res: Response, next: NextFunction
 			throwBadRequestException('Invalid CID');
 		}
 
-		const controllerHours = await ControllerHoursModel.find({ cid: req.params['cid'] })
-			.cache('5 minutes', `controller-hours-${req.params['cid']}`)
-			.exec();
+		const cid = Number(req.params['cid']);
+
+		const [groupedHours, sessionCount] = await Promise.all([
+			ControllerHoursModel.aggregate<{
+				_id: { year: number; month: number; position: string };
+				seconds: number;
+			}>([
+				{ $match: { cid, timeEnd: { $ne: null } } },
+				{
+					$group: {
+						_id: {
+							year: { $year: '$timeStart' },
+							month: { $month: '$timeStart' },
+							position: '$position',
+						},
+						seconds: {
+							$sum: {
+								$divide: [{ $subtract: ['$timeEnd', '$timeStart'] }, 1000],
+							},
+						},
+					},
+				},
+			])
+				.cache('5 minutes', `controller-hours-${cid}`)
+				.exec(),
+			ControllerHoursModel.countDocuments({ cid })
+				.cache('5 minutes', `controller-hours-count-${cid}`)
+				.exec(),
+		]);
 
 		const hours: HoursResponse = {
 			total: {
@@ -413,7 +439,7 @@ router.get('/stats/:cid', async (req: Request, res: Response, next: NextFunction
 				app: 0,
 				ctr: 0,
 			},
-			sessionCount: controllerHours.length,
+			sessionCount,
 			sessionAvg: 0,
 			activity: [],
 		};
@@ -457,32 +483,24 @@ router.get('/stats/:cid', async (req: Request, res: Response, next: NextFunction
 			ctr: 0,
 		});
 
-		for (const sess of controllerHours) {
-			if (!sess.timeEnd) continue;
+		for (const group of groupedHours) {
+			const thePos = group._id.position.toLowerCase().match(/([a-z]{3})$/);
 
-			const thePos = sess.position.toLowerCase().match(/([a-z]{3})$/);
+			if (!thePos || !thePos[1]) continue;
 
-			if (thePos && thePos[1]) {
-				const start = DateTime.fromJSDate(sess.timeStart).toUTC();
-				const end = DateTime.fromJSDate(sess.timeEnd).toUTC();
+			const type = pos[thePos[1]];
+			if (!type) continue;
 
-				const type = pos[thePos[1]];
-				if (!type) {
-					continue;
-				}
-
-				const length = Number(end.diff(start)) / 1000;
-				const ms = getMonthYearString(start);
-
-				let found = hours.activity.find((a) => a.name === ms);
-				if (!found) {
-					found = hours.activity.find((a) => a.name === '> 1 year')!;
-				}
-
-				found[type] += length;
-
-				hours.total[type] += length;
+			let found = hours.activity.find(
+				(a) => a.month === group._id.month && a.year === group._id.year,
+			);
+			if (!found) {
+				found = hours.activity.find((a) => a.name === '> 1 year')!;
 			}
+
+			found[type] += group.seconds;
+
+			hours.total[type] += group.seconds;
 		}
 
 		hours.sessionAvg = Math.round(
