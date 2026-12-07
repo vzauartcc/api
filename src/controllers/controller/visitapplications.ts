@@ -1,6 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import {
 	throwBadRequestException,
+	throwForbiddenException,
 	throwInternalServerErrorException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
@@ -99,6 +100,14 @@ router.get('/', getUser, isManagement, async (_req: Request, res: Response, next
 router.post('/', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const body = req.body ?? {};
+
+		if (req.user.member) {
+			throwForbiddenException('Members cannot submit a visiting application');
+		}
+
+		if (req.user.rating < 2) {
+			throwForbiddenException('A rating of S1 or higher is required to submit a visiting application');
+		}
 
 		if (typeof body.email !== 'string' || !body.email.trim()) {
 			throwBadRequestException('Email is required');
