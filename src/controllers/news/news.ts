@@ -1,7 +1,8 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { body, validationResult } from 'express-validator';
 import discord from '../../helpers/discord.js';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
-import { sanitizeInput } from '../../helpers/html.js';
+import { sanitizeInput, sanitizeTitle } from '../../helpers/html.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import zau from '../../helpers/zau.js';
 import { isStaff } from '../../middleware/auth.js';
@@ -11,6 +12,24 @@ import { NewsModel } from '../../models/news.js';
 import status from '../../types/status.js';
 
 const router = Router();
+
+const newsValidation = [
+	body('title')
+		.isString()
+		.withMessage('Title is required')
+		.trim()
+		.notEmpty()
+		.withMessage('Title is required')
+		.isLength({ max: 200 })
+		.withMessage('Title must not exceed 200 characters'),
+	body('content')
+		.isString()
+		.withMessage('Content is required')
+		.notEmpty()
+		.withMessage('Content is required')
+		.isLength({ max: 50_000 })
+		.withMessage('Content must not exceed 50000 characters'),
+];
 
 router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	try {
@@ -36,14 +55,26 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	}
 });
 
-router.post('/', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/', getUser, isStaff, newsValidation, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.body || !req.body.title || !req.body.content) {
-			throwBadRequestException('All field are required');
+		const errors = validationResult(req);
+		if (!errors.isEmpty()) {
+			throwBadRequestException(
+				errors
+					.array()
+					.map((e) => e.msg)
+					.join(', '),
+			);
 		}
+
 		const { title, content } = req.body;
+		const cleanTitle = sanitizeTitle(title);
+		if (cleanTitle.length === 0) {
+			throwBadRequestException('Title must contain visible characters');
+		}
+
 		const uriSlug =
-			title
+			cleanTitle
 				.replace(/\s+/g, '-')
 				.toLowerCase()
 				.replace(/^-+|-+(?=-|$)/g, '')
@@ -52,7 +83,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 			Date.now().toString().slice(-5);
 
 		await NewsModel.create({
-			title,
+			title: cleanTitle,
 			content: sanitizeInput(content),
 			uriSlug,
 			createdBy: req.user.cid,
@@ -63,7 +94,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 		await DossierModel.create({
 			by: req.user.cid,
 			affected: -1,
-			action: `%b created the news item *${req.body.title}*.`,
+			action: `%b created the news item *${cleanTitle}*.`,
 			actionType: ACTION_TYPE.CREATE_NEWS,
 		});
 
@@ -74,7 +105,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 				await discord.sendMessage('486966861632897034', {
 					embeds: [
 						{
-							title: title,
+							title: cleanTitle,
 							description: `**News Article Published!**\n\n${cleanDescription.length > 1500 ? cleanDescription.slice(0, 1500) + '...\n\nRead the full article on the website!' : cleanDescription}`,
 							color: 39423,
 							footer: {
@@ -125,10 +156,21 @@ router.patch(
 	'/:slug',
 	getUser,
 	isStaff,
+	newsValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid slug');
+			}
+
+			const errors = validationResult(req);
+			if (!errors.isEmpty()) {
+				throwBadRequestException(
+					errors
+						.array()
+						.map((e) => e.msg)
+						.join(', '),
+				);
 			}
 
 			const { title, content } = req.body;
@@ -140,10 +182,15 @@ router.patch(
 				throwNotFoundException('News Article Not Found');
 			}
 
-			if (newsItem.title !== title) {
-				newsItem.title = title;
+			const cleanTitle = sanitizeTitle(title);
+			if (cleanTitle.length === 0) {
+				throwBadRequestException('Title must contain visible characters');
+			}
+
+			if (newsItem.title !== cleanTitle) {
+				newsItem.title = cleanTitle;
 				newsItem.uriSlug =
-					title
+					cleanTitle
 						.replace(/\s+/g, '-')
 						.toLowerCase()
 						.replace(/^-+|-+(?=-|$)/g, '')
