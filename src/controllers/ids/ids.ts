@@ -130,8 +130,7 @@ router.get('/atis', (req: Request, res: Response, next: NextFunction) => {
 const acceptableAirports = zau.airports;
 router.post('/vatis', async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		console.log('Received POST request at /vatis');
-		console.log('Request body: ', req.body);
+		console.log('Received POST request at /vatis', { facility: req.body?.Facility });
 
 		const { Facility, Preset, AtisLetter, AirportConditions, Notams, Timestamp, Version } =
 			req.body;

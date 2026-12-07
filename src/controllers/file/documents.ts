@@ -161,7 +161,7 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 			throwNotFoundException('Document Not Found');
 		}
 
-		console.log(req.body);
+		console.log('Updating document', { slug: req.params['slug'], cid: req.user?.cid });
 
 		const { name, category, description, content, type, fileType } = req.body;
 

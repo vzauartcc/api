@@ -11,7 +11,9 @@ Sentry.init({
 			return null;
 		}
 
-		if (error instanceof Error && 'code' in error && 'message' in error) {
+		const code = typeof error === 'object' && error !== null ? (error as any).code : undefined;
+
+		if (typeof code === 'number' && code >= 400 && code < 500) {
 			return null;
 		}
 

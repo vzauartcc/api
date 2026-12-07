@@ -8,6 +8,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { Redis } from 'ioredis';
 import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import cache from 'ts-cache-mongoose';
 import controllerRouter from './controllers/controller/controller.js';
 import discordRouter from './controllers/discord/discord.js';
@@ -38,15 +39,24 @@ const app = express();
 
 app.set('trust proxy', true);
 
+app.use((req: Request, res: Response, next: NextFunction) => {
+	const requestId = req.get('x-request-id') ?? randomUUID();
+
+	res.locals['requestId'] = requestId;
+	res.setHeader('x-request-id', requestId);
+
+	next();
+});
+
 app.use(cookie());
 
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '1mb' }));
 
 app.use(
 	express.urlencoded({
-		limit: '50mb',
+		limit: '1mb',
 		extended: true,
-		parameterLimit: 50000,
+		parameterLimit: 1000,
 	}),
 );
 
@@ -95,7 +105,7 @@ app.use(
 		origin: origins,
 		credentials: true,
 		maxAge: 86400,
-		allowedHeaders: ['Content-Type', 'Accept', 'X-Requested-With'],
+		allowedHeaders: ['Content-Type', 'Accept', 'X-Requested-With', 'Authorization'],
 		methods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
 	}),
 );
@@ -207,15 +217,6 @@ if (process.env['NODE_ENV'] === 'production') {
 console.log('Is Sentry initialized and enabled', Sentry.isInitialized(), Sentry.isEnabled());
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-	if (!zau.isProd || !Sentry.isEnabled()) {
-		if ((err as any).name !== 'JsonWebTokenError') {
-			console.trace({ path: req.path, name: err.name, message: err.message });
-		}
-	}
-	if (res.headersSent) {
-		return next(err);
-	}
-
 	if (err.status && typeof err.status !== 'number') {
 		err.status = 500;
 	}
@@ -224,8 +225,49 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 		err.code = 500;
 	}
 
-	res.status(err.status || err.code || 500).json({
-		message: err.message || 'An internal server error occurred.',
+	const errorStatus = Number(err.status || err.code) || 500;
+
+	// Deliberate throws are plain { code, name, message } objects from helpers/errors.ts.
+	const isDeliberate =
+		!(err instanceof Error) &&
+		typeof err.code === 'number' &&
+		typeof err.name === 'string' &&
+		typeof err.message === 'string';
+
+	if (errorStatus >= 500) {
+		console.error({
+			requestId: res.locals['requestId'],
+			path: req.path,
+			name: err.name,
+			message: err.message,
+			stack: err.stack,
+		});
+	}
+
+	if (errorStatus === 413) {
+		console.warn({
+			requestId: res.locals['requestId'],
+			path: req.path,
+			length: req.get('content-length'),
+			agent: req.get('user-agent'),
+		});
+	}
+
+	if (!zau.isProd || !Sentry.isEnabled()) {
+		if (err.name !== 'JsonWebTokenError') {
+			console.trace({ path: req.path, name: err.name, message: err.message });
+		}
+	}
+
+	if (res.headersSent) {
+		return next(err);
+	}
+
+	res.status(errorStatus).json({
+		message:
+			errorStatus < 500 || isDeliberate
+				? err.message || 'An internal server error occurred.'
+				: 'An internal server error occurred.',
 	});
 });
 

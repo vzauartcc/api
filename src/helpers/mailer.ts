@@ -51,7 +51,7 @@ export async function sendMailAndWait(opts: CustomMailOptions): Promise<void> {
 	}
 
 	try {
-		await transport.sendMail({ from: 'no-reply@zauartcc.org', ...opts });
+		await transport.sendMail({ ...opts, from: 'no-reply@zauartcc.org' });
 	} catch (err) {
 		console.error('sendMail failed', {
 			to: opts.to,
