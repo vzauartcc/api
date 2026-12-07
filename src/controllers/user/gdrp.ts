@@ -80,10 +80,7 @@ router.post(
 );
 
 async function getGdrpData(cid: number) {
-	const user = await UserModel.findOne({ cid: cid })
-		.select('+idsToken +discordInfo')
-		.lean()
-		.exec();
+	const user = await UserModel.findOne({ cid: cid }).select('+idsToken +discordInfo').lean().exec();
 	if (!user) {
 		throwNotFoundException('User Not Found');
 	}

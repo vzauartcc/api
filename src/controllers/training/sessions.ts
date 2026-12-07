@@ -209,10 +209,7 @@ router.get('/past', getUser, async (req: Request, res: Response, next: NextFunct
 			.populate('student', 'fname lname')
 			.populate('milestone', 'name code')
 			.lean()
-			.cache(
-				'10 minutes',
-				`sessions-past-session-${req.user.cid}-page-${page}-limit-${limit}`,
-			)
+			.cache('10 minutes', `sessions-past-session-${req.user.cid}-page-${page}-limit-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({ count: amount, sessions });

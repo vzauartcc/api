@@ -100,9 +100,7 @@ DossierSchema.virtual('userAffected', {
 });
 
 DossierSchema.post('save', () => {
-	clearCachePrefix('dossier').catch((err) =>
-		console.error('Failed to clear dossier cache', err),
-	);
+	clearCachePrefix('dossier').catch((err) => console.error('Failed to clear dossier cache', err));
 });
 
 export const DossierModel = model<IDossier>('dossier', DossierSchema);

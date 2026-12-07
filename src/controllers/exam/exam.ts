@@ -229,8 +229,7 @@ router.post(
 				activeAttempts.length > 0 &&
 				activeAttempts.some(
 					(attempt) =>
-						(attempt.endTime &&
-							attempt.endTime.getTime() >= Date.now() - RETAKE_WINDOW_MS) ||
+						(attempt.endTime && attempt.endTime.getTime() >= Date.now() - RETAKE_WINDOW_MS) ||
 						!attempt.isComplete,
 				)
 			) {

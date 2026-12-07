@@ -1,9 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { Redis } from 'ioredis';
-import {
-	throwBadRequestException,
-	throwForbiddenException,
-} from '../../helpers/errors.js';
+import { throwBadRequestException, throwForbiddenException } from '../../helpers/errors.js';
 import getUser from '../../middleware/user.js';
 import status from '../../types/status.js';
 import {

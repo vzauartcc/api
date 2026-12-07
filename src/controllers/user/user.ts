@@ -22,7 +22,11 @@ import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { userOrInternal } from '../../middleware/auth.js';
 import internalAuth from '../../middleware/internalAuth.js';
-import getUser, { authCookieOptions, deleteAuthCookie, isUserValid } from '../../middleware/user.js';
+import getUser, {
+	authCookieOptions,
+	deleteAuthCookie,
+	isUserValid,
+} from '../../middleware/user.js';
 import oAuth from '../../middleware/vatsim.js';
 import { ControllerHoursModel } from '../../models/controllerHours.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -247,9 +251,7 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 			throwBadRequestException('Invalid CID returned by VATSIM');
 		}
 
-		let user = await UserModel.findOne({ cid })
-			.cache('10 minutes', `user-${cid}`)
-			.exec();
+		let user = await UserModel.findOne({ cid }).cache('10 minutes', `user-${cid}`).exec();
 
 		if (!user) {
 			user = await UserModel.create({

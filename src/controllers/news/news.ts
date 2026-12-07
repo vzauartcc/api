@@ -55,80 +55,86 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	}
 });
 
-router.post('/', getUser, isStaff, newsValidation, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const errors = validationResult(req);
-		if (!errors.isEmpty()) {
-			throwBadRequestException(
-				errors
-					.array()
-					.map((e) => e.msg)
-					.join(', '),
-			);
-		}
-
-		const { title, content } = req.body ?? {};
-		const cleanTitle = sanitizeTitle(typeof title === 'string' ? title : '');
-		if (cleanTitle.length === 0) {
-			throwBadRequestException('Title must contain visible characters');
-		}
-
-		const uriSlug =
-			cleanTitle
-				.replace(/\s+/g, '-')
-				.toLowerCase()
-				.replace(/^-+|-+(?=-|$)/g, '')
-				.replace(/[^a-zA-Z0-9-_]/g, '') +
-			'-' +
-			Date.now().toString().slice(-5);
-
-		await NewsModel.create({
-			title: cleanTitle,
-			content: sanitizeInput(typeof content === 'string' ? content : ''),
-			uriSlug,
-			createdBy: req.user.cid,
-		});
-
-		await clearCachePrefix('news');
-
-		await DossierModel.create({
-			by: req.user.cid,
-			affected: -1,
-			action: `%b created the news item *${cleanTitle}*.`,
-			actionType: ACTION_TYPE.CREATE_NEWS,
-		});
-
+router.post(
+	'/',
+	getUser,
+	isStaff,
+	newsValidation,
+	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (zau.isProd) {
-				const cleanDescription = (typeof content === 'string' ? content : '').replace(
-					/<\/?[^>]+(>|$)/g,
-					'',
+			const errors = validationResult(req);
+			if (!errors.isEmpty()) {
+				throwBadRequestException(
+					errors
+						.array()
+						.map((e) => e.msg)
+						.join(', '),
 				);
-
-				await discord.sendMessage('486966861632897034', {
-					embeds: [
-						{
-							title: cleanTitle,
-							description: `**News Article Published!**\n\n${cleanDescription.length > 1500 ? cleanDescription.slice(0, 1500) + '...\n\nRead the full article on the website!' : cleanDescription}`,
-							color: 39423,
-							footer: {
-								text: 'Published by ' + req.user.name,
-							},
-							url: 'https://www.zauartcc.org/news/' + uriSlug,
-							timestamp: new Date().toISOString(),
-						},
-					],
-				});
 			}
-		} catch (err) {
-			console.error('Error posting news article to discord', err);
-		}
 
-		return res.status(status.CREATED).json();
-	} catch (e) {
-		return next(e);
-	}
-});
+			const { title, content } = req.body ?? {};
+			const cleanTitle = sanitizeTitle(typeof title === 'string' ? title : '');
+			if (cleanTitle.length === 0) {
+				throwBadRequestException('Title must contain visible characters');
+			}
+
+			const uriSlug =
+				cleanTitle
+					.replace(/\s+/g, '-')
+					.toLowerCase()
+					.replace(/^-+|-+(?=-|$)/g, '')
+					.replace(/[^a-zA-Z0-9-_]/g, '') +
+				'-' +
+				Date.now().toString().slice(-5);
+
+			await NewsModel.create({
+				title: cleanTitle,
+				content: sanitizeInput(typeof content === 'string' ? content : ''),
+				uriSlug,
+				createdBy: req.user.cid,
+			});
+
+			await clearCachePrefix('news');
+
+			await DossierModel.create({
+				by: req.user.cid,
+				affected: -1,
+				action: `%b created the news item *${cleanTitle}*.`,
+				actionType: ACTION_TYPE.CREATE_NEWS,
+			});
+
+			try {
+				if (zau.isProd) {
+					const cleanDescription = (typeof content === 'string' ? content : '').replace(
+						/<\/?[^>]+(>|$)/g,
+						'',
+					);
+
+					await discord.sendMessage('486966861632897034', {
+						embeds: [
+							{
+								title: cleanTitle,
+								description: `**News Article Published!**\n\n${cleanDescription.length > 1500 ? cleanDescription.slice(0, 1500) + '...\n\nRead the full article on the website!' : cleanDescription}`,
+								color: 39423,
+								footer: {
+									text: 'Published by ' + req.user.name,
+								},
+								url: 'https://www.zauartcc.org/news/' + uriSlug,
+								timestamp: new Date().toISOString(),
+							},
+						],
+					});
+				}
+			} catch (err) {
+				console.error('Error posting news article to discord', err);
+			}
+
+			return res.status(status.CREATED).json();
+		} catch (e) {
+			return next(e);
+		}
+	},
+);
 
 router.get('/:slug', async (req: Request, res: Response, next: NextFunction) => {
 	try {

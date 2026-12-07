@@ -18,8 +18,7 @@ const parseBoolean = (value: unknown) =>
 	value === true || value === 'true' || value === 1 || value === '1';
 
 const isBooleanLike = (value: unknown) =>
-	value === undefined ||
-	[true, false, 1, 0, '1', '0', 'true', 'false'].includes(value as boolean);
+	value === undefined || [true, false, 1, 0, '1', '0', 'true', 'false'].includes(value as boolean);
 
 function isValidMilestone(body: any): boolean {
 	const code = typeof body?.code === 'string' ? body.code.trim() : '';
@@ -126,11 +125,7 @@ router.patch(
 
 			const data = [...new Set<string>(req.body)];
 
-			if (
-				data.length === 0 ||
-				data.length > 200 ||
-				!data.every((id) => isValidObjectId(id))
-			) {
+			if (data.length === 0 || data.length > 200 || !data.every((id) => isValidObjectId(id))) {
 				throwBadRequestException('Invalid request');
 			}
 

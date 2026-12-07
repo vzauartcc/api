@@ -106,7 +106,9 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 		}
 
 		if (req.user.rating < 2) {
-			throwForbiddenException('A rating of S1 or higher is required to submit a visiting application');
+			throwForbiddenException(
+				'A rating of S1 or higher is required to submit a visiting application',
+			);
 		}
 
 		if (typeof body.email !== 'string' || !body.email.trim()) {
@@ -309,7 +311,8 @@ router.delete(
 				throwNotFoundException('Visiting Application Not Found');
 			}
 
-			const reason = typeof req.body?.reason === 'string' ? sanitizeInput(req.body.reason).trim() : '';
+			const reason =
+				typeof req.body?.reason === 'string' ? sanitizeInput(req.body.reason).trim() : '';
 
 			if (!reason) {
 				throwBadRequestException('Reason is required');
