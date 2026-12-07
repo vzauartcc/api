@@ -503,17 +503,32 @@ router.patch('/profile', getUser, async (req: Request, res: Response, next: Next
 
 router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.body || !req.params['cid'] || req.params['cid'] === 'undefined') {
+		if (
+			!req.params['cid'] ||
+			req.params['cid'] === 'undefined' ||
+			isNaN(Number(req.params['cid']))
+		) {
 			throwBadRequestException('Invalid CID');
 		}
 
-		await UserModel.findOneAndUpdate(
-			{ cid: req.params['cid'] },
-			{
-				...req.body,
-			},
-		);
-		await clearUserCache(Number(req.params['cid']));
+		if (!req.body) {
+			throwBadRequestException('No data provided');
+		}
+
+		const user = await UserModel.findOne({ cid: Number(req.params['cid']) }).exec();
+		if (!user) {
+			throwNotFoundException('User not found');
+		}
+
+		user.fname = req.body.fname ?? user.fname;
+		user.lname = req.body.lname ?? user.lname;
+		user.email = req.body.email ?? user.email;
+		user.broadcast = req.body.broadcast ?? user.broadcast;
+		user.prefName = req.body.prefName ?? user.prefName;
+
+		await user.save();
+
+		clearUserCache(user.cid);
 
 		return res.status(status.OK).json();
 	} catch (e) {

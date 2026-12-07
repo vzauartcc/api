@@ -505,7 +505,13 @@ router.post('/:cid', internalAuth, async (req: Request, res: Response, next: Nex
 			throwBadRequestException('Invalid CID');
 		}
 
-		const user = await UserModel.findOne({ cid: req.params['cid'] })
+		const cid = Number(req.params['cid']);
+
+		if (req.body?.cid !== undefined && Number(req.body.cid) !== cid) {
+			throwBadRequestException('CID mismatch');
+		}
+
+		const user = await UserModel.findOne({ cid })
 			.cache('10 minutes', `user-${req.params['cid']}`)
 			.exec();
 		if (user) {
@@ -520,18 +526,31 @@ router.post('/:cid', internalAuth, async (req: Request, res: Response, next: Nex
 
 		const certDates = grantCerts(rating, []);
 
-		const userOi = await checkOI({ fname: req.body.fname, lname: req.body.lname, oi: '' } as IUser);
+		const { fname, lname, email, broadcast, member, vis, homeFacility, joinDate, prefName } =
+			req.body;
+
+		const userOi = await checkOI({ fname, lname, oi: '' } as IUser);
 		if (!userOi) {
 			throwInternalServerErrorException('Unable to generate operating initials');
 		}
 
 		await UserModel.create({
-			...req.body,
+			cid,
+			fname,
+			lname,
+			email,
+			rating,
+			broadcast,
+			member,
+			vis,
+			homeFacility,
+			joinDate,
+			prefName,
 			oi: userOi,
 			certCodes: certDates.map((c) => c.code),
 			certificationDate: certDates,
 		});
-		await clearUserCache(req.body.cid);
+		await clearUserCache(cid);
 		await clearCachePrefix('operating-initials');
 
 		sendMail({
@@ -541,7 +560,7 @@ router.post('/:cid', internalAuth, async (req: Request, res: Response, next: Nex
 			context: {
 				name: `${req.body.fname} ${req.body.lname}`,
 				email: req.body.email,
-				cid: req.body.cid,
+				cid,
 				rating: zau.ratingsShort[req.body.rating],
 				vis: req.body.vis,
 				type: req.body.vis ? 'visitor' : 'member',
@@ -551,7 +570,7 @@ router.post('/:cid', internalAuth, async (req: Request, res: Response, next: Nex
 
 		await DossierModel.create({
 			by: -1,
-			affected: req.body.cid,
+			affected: cid,
 			action: `%a was created by an external service.`,
 			actionType: ACTION_TYPE.CREATE_USER,
 		});
@@ -595,7 +614,7 @@ router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: Ne
 
 		await DossierModel.create({
 			by: -1,
-			affected: req.body.cid,
+			affected: user.cid,
 			action: `%a was updated by an external service.`,
 			actionType: ACTION_TYPE.UPDATE_USER,
 		});

@@ -80,7 +80,13 @@ export function isNotSelf(managementBypass: boolean = true) {
 
 		const check = req.params['cid'] || req.params['id'];
 
-		if (isNaN(Number(check))) {
+		if (Array.isArray(check)) {
+			return res.status(status.FORBIDDEN).json();
+		}
+
+		const cid = Number(check);
+
+		if (!Number.isInteger(cid) || cid <= 0) {
 			return res.status(status.FORBIDDEN).json();
 		}
 
@@ -88,7 +94,7 @@ export function isNotSelf(managementBypass: boolean = true) {
 			return next();
 		}
 
-		if (req.user.cid.toString() === check) {
+		if (req.user.cid === cid) {
 			return res.status(status.FORBIDDEN).json();
 		}
 
