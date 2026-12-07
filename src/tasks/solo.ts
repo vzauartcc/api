@@ -42,7 +42,7 @@ export async function soloExpiringNotifications() {
 			});
 
 			solo.notified = true;
-			solo.save();
+			await solo.save();
 		} catch (err) {
 			console.log('Error posting solo endorsement expiration to discord', err);
 		}
@@ -64,9 +64,17 @@ export async function syncVatusaSoloEndorsements() {
 
 			const match = await SoloEndorsementModel.findOne({ vatusaId: solo.id }).exec();
 			if (match) {
-				if (match.expires.getTime() !== new Date(solo.expires).getTime()) {
-					match.expires = new Date(solo.expires);
+				const nextExpires = DateTime.fromJSDate(new Date(solo.expires)).toUTC().startOf('day');
+				const currentExpires = DateTime.fromJSDate(match.expires).toUTC().startOf('day');
+
+				if (!currentExpires.equals(nextExpires)) {
+					if (nextExpires > currentExpires) {
+						match.notified = false;
+					}
+
+					match.expires = nextExpires.toJSDate();
 					await match.save();
+					await clearCachePrefix('solo');
 				}
 
 				continue;
@@ -87,6 +95,7 @@ export async function syncVatusaSoloEndorsements() {
 				exists.vatusaId = solo.id;
 				exists.expires = new Date(solo.expires);
 				await exists.save();
+				await clearCachePrefix('solo');
 
 				continue;
 			}

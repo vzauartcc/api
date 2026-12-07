@@ -729,6 +729,9 @@ router.post(
 								{ returnOriginal: false },
 							).exec();
 
+							await clearCacheKey(`event-${url}`);
+							await clearCacheKey(`event-positions-${url}`);
+
 							return res.status(status.OK).json();
 						}
 
@@ -746,6 +749,9 @@ router.post(
 						{ $set: { discordId: String(messageId) } },
 						{ returnOriginal: false },
 					).exec();
+
+					await clearCacheKey(`event-${url}`);
+					await clearCacheKey(`event-positions-${url}`);
 
 					return res.status(status.OK).json();
 				} else {
@@ -1156,6 +1162,9 @@ router.patch(
 			if (updateResult.matchedCount === 0) {
 				throwNotFoundException('Event Not Found');
 			}
+
+			await clearCacheKey(`event-${eventData.url}`);
+			await clearCacheKey(`event-positions-${eventData.url}`);
 
 			await DossierModel.create({
 				by: req.user.cid,

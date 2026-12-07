@@ -174,6 +174,7 @@ export async function syncVatusaTrainingRecords() {
 		let syncedCount = 0;
 		let addedCount = 0;
 		let updatedCount = 0;
+		let changed = false;
 
 		for (const session of zauRecords) {
 			if (session.vatusaId) continue;
@@ -191,6 +192,7 @@ export async function syncVatusaTrainingRecords() {
 			await session.save();
 			byVatusaId.set(match.id, session);
 			syncedCount++;
+			changed = true;
 		}
 
 		for (const record of vatusaData) {
@@ -206,6 +208,7 @@ export async function syncVatusaTrainingRecords() {
 					await existing.save();
 					byVatusaId.set(record.id, existing);
 					syncedCount++;
+					changed = true;
 					continue;
 				}
 
@@ -230,16 +233,18 @@ export async function syncVatusaTrainingRecords() {
 				byVatusaId.set(record.id, created);
 				byTuple.set(key, created);
 				addedCount++;
+				changed = true;
 				continue;
 			}
 
 			if (applyVatusaRecord(matched, record)) {
 				await matched.save();
 				updatedCount++;
+				changed = true;
 			}
 		}
 
-		if (syncedCount + addedCount + updatedCount > 0) {
+		if (changed) {
 			await clearCachePrefix('session');
 			await clearCachePrefix('user-sessions');
 			await clearCachePrefix('stats');

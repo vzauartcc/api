@@ -128,6 +128,23 @@ async function validateSessionReferences(
 	}
 }
 
+async function clearSessionCaches(session: {
+	_id: unknown;
+	studentCid: number;
+	instructorCid: number;
+}): Promise<void> {
+	await clearCachePrefix('sessions-all');
+	await clearCachePrefix('sessions-past-session');
+	await clearCachePrefix(`sessions-student-${session.studentCid}-`);
+	await clearCachePrefix(`sessions-student-sessions-${session.studentCid}`);
+	await clearCachePrefix(`sessions-session-${session._id}`);
+	await clearCachePrefix(`sessions-student-session-${session._id}`);
+	await clearCachePrefix(`sessions-instructor-session-${session._id}`);
+	await clearCachePrefix(`sessions-instructor-${session.instructorCid}`);
+	await clearCachePrefix('user-sessions');
+	await clearCachePrefix('stats');
+}
+
 //#region Fetching Sessions
 // Get all sessions with pagination
 router.get(
@@ -372,10 +389,7 @@ router.patch(
 
 			await session.save();
 
-			await clearCachePrefix(`sessions-session-${session._id}`);
-			await clearCachePrefix(`sessions-instructor-${session.instructorCid}`);
-			await clearCachePrefix('user-sessions');
-			await clearCachePrefix('stats');
+			await clearSessionCaches(session);
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -481,15 +495,7 @@ router.patch(
 			session.duration = duration;
 			await session.save();
 
-			await clearCachePrefix('sessions-all');
-			await clearCachePrefix(`sessions-past-sessions-${session.studentCid}`);
-			await clearCachePrefix(`sessions-student-sessions-${session.studentCid}`);
-			await clearCachePrefix(`sessions-session-${session._id}`);
-			await clearCachePrefix(`sessions-student-session-${session._id}`);
-			await clearCachePrefix(`sessions-instructor-session-${session._id}`);
-			await clearCachePrefix(`sessions-instructor-${session.instructorCid}`);
-			await clearCachePrefix('user-sessions');
-			await clearCachePrefix('stats');
+			await clearSessionCaches(session);
 
 			const instructor = isFirstSubmit
 				? await UserModel.findOne({ cid: session.instructorCid })
@@ -542,9 +548,7 @@ router.delete(
 
 			await session.delete();
 
-			await clearCachePrefix('session');
-			await clearCachePrefix('user-sessions');
-			await clearCachePrefix('stats');
+			await clearSessionCaches(session);
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {
@@ -572,7 +576,7 @@ router.post(
 
 			await validateSessionReferences(body.student, body.milestone);
 
-			await TrainingSessionModel.create({
+			const session = await TrainingSessionModel.create({
 				studentCid: body.student,
 				instructorCid: req.user.cid,
 				milestoneCode: body.milestone,
@@ -589,9 +593,7 @@ router.post(
 				submitted: false,
 			});
 
-			await clearCachePrefix(`sessions-instructor-${req.user.cid}`);
-			await clearCachePrefix('user-sessions');
-			await clearCachePrefix('stats');
+			await clearSessionCaches(session);
 
 			return res.status(status.CREATED).json();
 		} catch (e) {
@@ -658,9 +660,7 @@ router.post(
 				vatusaId,
 			});
 
-			await clearCachePrefix('session');
-			await clearCachePrefix('user-sessions');
-			await clearCachePrefix('stats');
+			await clearSessionCaches(doc);
 
 			await NotificationModel.create({
 				recipient: doc.studentCid,

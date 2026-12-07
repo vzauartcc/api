@@ -231,6 +231,7 @@ router.patch(
 			}
 
 			solo.expires = newEndDate;
+			solo.notified = false;
 
 			await solo.save();
 

@@ -21,8 +21,7 @@ router.get('/', async (_req: Request, res: Response, next: NextFunction) => {
 	try {
 		const documents = await DocumentModel.find({ deletedAt: null })
 			.select('-content')
-			.sort({ category: 'asc' })
-			.sort({ name: 'asc' })
+			.sort({ category: 1, name: 1 })
 			.lean()
 			.cache('5 minutes', 'documents')
 			.exec();
