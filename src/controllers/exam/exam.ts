@@ -1,17 +1,19 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { body, validationResult } from 'express-validator';
-import { isValidObjectId } from 'mongoose';
+import { Types, isValidObjectId } from 'mongoose';
 import {
 	throwBadRequestException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import { RETAKE_WINDOW_MS } from '../../helpers/exam.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isInstructorAssistant, isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { ExamModel } from '../../models/exam.js';
 import { ExamAttemptModel } from '../../models/examAttempt.js';
+import type { IQuestion } from '../../models/examQuestion.js';
 import { NotificationModel } from '../../models/notification.js';
 import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
@@ -195,7 +197,12 @@ router.post(
 				throwBadRequestException('Invalid exam ID');
 			}
 
-			if (req.user.cid === Number(req.body.cid) && !req.user.isSeniorStaff) {
+			const cid = Number(req.body.cid);
+			if (!Number.isInteger(cid) || cid <= 0) {
+				throwBadRequestException('Invalid Student CID.');
+			}
+
+			if (req.user.cid === cid && !req.user.isSeniorStaff) {
 				throwForbiddenException('Cannot assign exam to self.');
 			}
 
@@ -207,13 +214,12 @@ router.post(
 				throwNotFoundException('Exam Not Found');
 			}
 
-			const student = await UserModel.findOne({ cid: req.body.cid }).exec();
+			const student = await UserModel.findOne({ cid }).exec();
 			if (!student) {
 				throwBadRequestException('Student Not Found');
 			}
 
-			// Include soft-deleted attempts so attempt numbers are never reused.
-			const attempts = await ExamAttemptModel.find({ examId: id, student: student.cid })
+			const attempts = await ExamAttemptModel.find({ examId: id, student: cid })
 				.sort({ attemptNumber: 'desc' })
 				.lean({ virtuals: true })
 				.exec();
@@ -224,8 +230,7 @@ router.post(
 				activeAttempts.some(
 					(attempt) =>
 						(attempt.endTime &&
-							attempt.endTime.getTime() >= Date.now() - 25 * 60 * 60 * 1000 &&
-							attempt.status !== 'timed_out') ||
+							attempt.endTime.getTime() >= Date.now() - RETAKE_WINDOW_MS) ||
 						!attempt.isComplete,
 				)
 			) {
@@ -239,14 +244,36 @@ router.post(
 				throwBadRequestException('This exam has no active questions');
 			}
 
-			const attempt = await ExamAttemptModel.create({
-				examId: exam._id,
-				student: req.body.cid,
-				questionOrder: shuffleArray(availableQuestions),
-				responses: [],
-				attemptNumber: (attempts[0]?.attemptNumber ?? 0) + 1,
-				status: 'not_started',
-			});
+			const questionOrder = shuffleQuestions(availableQuestions);
+			let attemptId: Types.ObjectId | undefined;
+
+			for (let retry = 0; retry < 5; retry++) {
+				const latest = await ExamAttemptModel.findOne({ examId: id, student: cid })
+					.sort({ attemptNumber: -1 })
+					.select('attemptNumber')
+					.lean()
+					.exec();
+
+				try {
+					const attempt = await ExamAttemptModel.create({
+						examId: exam._id,
+						student: cid,
+						questionOrder,
+						responses: [],
+						attemptNumber: (latest?.attemptNumber ?? 0) + 1,
+						status: 'not_started',
+						startTime: new Date(),
+					});
+					attemptId = attempt._id;
+					break;
+				} catch (e) {
+					if ((e as { code?: number }).code !== 11000 || retry === 4) throw e;
+				}
+			}
+
+			if (!attemptId) {
+				throw new Error('Could Not Allocate Exam Attempt Number.');
+			}
 
 			await NotificationModel.create({
 				recipient: student.cid,
@@ -264,7 +291,7 @@ router.post(
 				actionType: ACTION_TYPE.ASSIGN_EXAM,
 			});
 
-			return res.status(status.CREATED).json(attempt._id);
+			return res.status(status.CREATED).json(attemptId);
 		} catch (e) {
 			return next(e);
 		}
@@ -325,31 +352,23 @@ router.delete(
 
 export default router;
 
-const shuffleArray = <T>(array: T[]): T[] => {
-	const shuffled = [...array];
-	for (let i = shuffled.length - 1; i > 0; i--) {
+const shuffle = <T>(array: T[]): T[] => {
+	const result = [...array];
+	for (let i = result.length - 1; i > 0; i--) {
 		const j = Math.floor(Math.random() * (i + 1));
+		const item = result[i]!;
+		result[i] = result[j]!;
+		result[j] = item;
+	}
+	return result;
+};
 
-		const itemI = shuffled[i]!;
-		const itemJ = shuffled[j]!;
-
-		// Shuffle options too if not T/F
-		if (itemI && typeof itemI === 'object' && 'options' in itemI) {
-			const obj = itemI as any; // Cast to access dynamic property
-			if (Array.isArray(obj.options) && obj.options.length > 2) {
-				obj.options = shuffleArray(obj.options);
-			}
+const shuffleQuestions = (questions: IQuestion[]): IQuestion[] => {
+	const shuffled = shuffle(questions);
+	for (const question of shuffled) {
+		if (question.options.length > 2) {
+			question.options = shuffle(question.options);
 		}
-
-		if (itemJ && typeof itemJ === 'object' && 'options' in itemJ) {
-			const obj = itemJ as any;
-			if (Array.isArray(obj.options) && obj.options.length > 2) {
-				obj.options = shuffleArray(obj.options);
-			}
-		}
-
-		shuffled[i] = itemJ;
-		shuffled[j] = itemI;
 	}
 	return shuffled;
 };

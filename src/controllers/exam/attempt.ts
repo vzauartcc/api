@@ -5,6 +5,7 @@ import {
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import { isAttemptExpired, sanitizeTimeSpent } from '../../helpers/exam.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
@@ -205,6 +206,7 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 	try {
 		const { id } = req.params;
 		const { questionId, selectedOptions, timeSpent } = req.body;
+		const timeSpentMs = sanitizeTimeSpent(timeSpent);
 
 		if (
 			!questionId ||
@@ -230,6 +232,10 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 			throwNotFoundException('Exam Attempt Not Found.');
 		}
 
+		if (isAttemptExpired(attempt.createdAt)) {
+			throwBadRequestException('Exam Attempt Has Expired.');
+		}
+
 		const question = attempt.questionOrder.find((q) => q.id === questionId);
 
 		if (!question) {
@@ -253,18 +259,22 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 		if (selectedOptions.length === 0) {
 			attempt.responses = [...keepResponses];
 		} else {
+			const nextQuestionTime = existingTime + timeSpentMs;
+
 			attempt.responses = [
 				...keepResponses,
 				{
 					questionId: questionId,
 					selectedOptions: selectedOptions,
-					timeSpent: (timeSpent || 0) + existingTime,
+					timeSpent: nextQuestionTime,
 				},
 			];
 		}
 
 		if (!attempt.startTime) {
 			attempt.startTime = new Date();
+		}
+		if (attempt.status === 'not_started') {
 			attempt.status = 'in_progress';
 		}
 
@@ -295,7 +305,7 @@ router.post('/:id/submit', getUser, async (req: Request, res: Response, next: Ne
 			throwNotFoundException('Exam Attempt Not Found.');
 		}
 
-		await submitExam(attempt, false);
+		await submitExam(attempt, isAttemptExpired(attempt.createdAt));
 
 		return res.status(status.OK).json();
 	} catch (e) {

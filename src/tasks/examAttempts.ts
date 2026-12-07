@@ -1,10 +1,9 @@
 import { submitExam } from '../controllers/exam/attempt.js';
+import { ATTEMPT_EXPIRY_MS } from '../helpers/exam.js';
 import { ExamAttemptModel } from '../models/examAttempt.js';
 
 export async function expireExamAttempts() {
-	const today = new Date();
-	const cutoff = new Date();
-	cutoff.setDate(today.getDate() - 31);
+	const cutoff = new Date(Date.now() - ATTEMPT_EXPIRY_MS);
 	const attempts = await ExamAttemptModel.find({
 		status: { $nin: ['completed', 'timed_out'] },
 		deleted: { $ne: true },

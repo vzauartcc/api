@@ -53,7 +53,7 @@ const ExamAttemptSchema = new Schema<IExamAttempt>(
 
 ExamAttemptSchema.plugin(mongooseLeanVirtuals);
 
-ExamAttemptSchema.index({ examId: 1, student: 1 });
+ExamAttemptSchema.index({ examId: 1, student: 1, attemptNumber: 1 }, { unique: true });
 
 ExamAttemptSchema.plugin(MongooseDelete, {
 	deletedAt: true,
