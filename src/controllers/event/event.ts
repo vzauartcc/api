@@ -9,6 +9,7 @@ import {
 	throwInternalServerErrorException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import { sanitizeInput } from '../../helpers/html.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import {
 	assertSafeKey,
@@ -18,6 +19,7 @@ import {
 	isSafeKey,
 	sanitizeFileName,
 } from '../../helpers/s3.js';
+import { parsePagination, requireCid } from '../../helpers/validation.js';
 import zau from '../../helpers/zau.js';
 import { isEventsTeam } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
@@ -38,10 +40,16 @@ function validateEventName(name: unknown): string {
 	if (typeof name !== 'string' || !name.trim()) {
 		throwBadRequestException('Event name is required');
 	}
-	if (name.length > EVENT_NAME_MAX) {
+
+	const cleanName = sanitizeInput(name).trim();
+
+	if (!cleanName) {
+		throwBadRequestException('Event name is required');
+	}
+	if (cleanName.length > EVENT_NAME_MAX) {
 		throwBadRequestException(`Event name must be ${EVENT_NAME_MAX} characters or less`);
 	}
-	return name;
+	return cleanName;
 }
 
 function validateEventDescription(description: unknown): string {
@@ -49,12 +57,15 @@ function validateEventDescription(description: unknown): string {
 	if (typeof description !== 'string') {
 		throwBadRequestException('Event description must be a string');
 	}
-	if (description.length > EVENT_DESCRIPTION_MAX) {
+
+	const cleanDescription = sanitizeInput(description).trim();
+
+	if (cleanDescription.length > EVENT_DESCRIPTION_MAX) {
 		throwBadRequestException(
 			`Event description must be ${EVENT_DESCRIPTION_MAX} characters or less`,
 		);
 	}
-	return description;
+	return cleanDescription;
 }
 
 function parseEventDates(startTime: unknown, endTime: unknown): { start: Date; end: Date } {
@@ -76,17 +87,20 @@ function parseEventDates(startTime: unknown, endTime: unknown): { start: Date; e
 
 router.use('/staffingrequest', staffingRequestRouter);
 
-router.get('/', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 100 });
 		const events = await EventModel.find({
 			eventEnd: {
 				$gt: new Date(new Date().toUTCString()), // event starts in the future
 			},
 			deleted: false,
 		})
+			.skip(limit * (page - 1))
+			.limit(limit)
 			.sort({ eventStart: 'asc' })
 			.lean()
-			.cache('10 minutes', `events`)
+			.cache('10 minutes', `events-${page}-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json(events);
@@ -97,8 +111,7 @@ router.get('/', async (_req: Request, res: Response, next: NextFunction) => {
 
 router.get('/archive', async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 10;
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 
 		const count = await EventModel.countDocuments({
 			eventEnd: {
@@ -335,14 +348,7 @@ router.delete(
 				throwBadRequestException('Invalid event slug');
 			}
 
-			if (
-				!req.params['cid'] ||
-				req.params['cid'] === 'undefined' ||
-				isNaN(Number(req.params['cid']))
-			) {
-				throwBadRequestException('Invalid CID');
-			}
-			const cid = Number(req.params['cid']);
+			const cid = requireCid(req.params['cid']);
 
 			const signup = await EventModel.findOneAndUpdate(
 				{ url: req.params['slug'], deleted: false },
@@ -400,16 +406,11 @@ router.patch(
 				throwBadRequestException('Invalid event slug');
 			}
 
-			if (
-				!req.params['cid'] ||
-				req.params['cid'] === 'undefined' ||
-				isNaN(Number(req.params['cid']))
-			) {
-				throwBadRequestException('Invalid CID');
-			}
-			const user = await UserModel.findOne({ cid: req.params['cid'] })
-				.cache('1 minute', `user-${req.params['cid']}`)
+			const cid = requireCid(req.params['cid']);
+			const user = await UserModel.findOne({ cid })
+				.cache('1 minute', `user-${cid}`)
 				.exec();
+
 			if (!user) {
 				throwNotFoundException('Controller Not Found');
 			}
@@ -418,12 +419,12 @@ router.patch(
 				{
 					url: req.params['slug'],
 					deleted: false,
-					'signups.cid': { $ne: Number(req.params['cid']) },
+					'signups.cid': { $ne: cid },
 				},
 				{
 					$push: {
 						signups: {
-							cid: Number(req.params['cid']),
+							cid,
 						},
 					},
 				},
@@ -451,7 +452,7 @@ router.patch(
 
 			await DossierModel.create({
 				by: req.user.cid,
-				affected: req.params['cid'],
+				affected: cid,
 				action: `%b manually signed up %a for the event *${event.name}*.`,
 				actionType: ACTION_TYPE.MANUAL_EVENT_SIGNUP,
 			});
@@ -615,7 +616,7 @@ router.post(
 	isEventsTeam,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			const url = req.body.url;
+			const url = req.body?.url;
 			const eventData = await EventModel.findOne({ url: url, deleted: false }).exec();
 			if (!eventData) {
 				throwNotFoundException('Event Not Found');
@@ -845,7 +846,7 @@ router.post('/', getUser, isEventsTeam, async (req: Request, res: Response, next
 		await DossierModel.create({
 			by: req.user.cid,
 			affected: -1,
-			action: `%b created the event *${req.body.name}*.`,
+			action: `%b created the event *${name}*.`,
 			actionType: ACTION_TYPE.CREATE_EVENT,
 		});
 

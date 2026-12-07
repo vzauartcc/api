@@ -1,6 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { body, validationResult } from 'express-validator';
-import { isValidObjectId } from 'mongoose';
 import {
 	throwBadRequestException,
 	throwConflictException,
@@ -8,8 +7,10 @@ import {
 	throwNotFoundException,
 	throwTooManyRequestsException,
 } from '../../helpers/errors.js';
+import { sanitizeInput } from '../../helpers/html.js';
 import { getUsersWithPrivacy } from '../../helpers/mongodb.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination, requireObjectId } from '../../helpers/validation.js';
 import { isSeniorStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -69,8 +70,7 @@ const submitFeedbackValidation = [
 
 router.get('/', getUser, isSeniorStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 20;
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 
 		const amount = await FeedbackModel.countDocuments({
 			approved: true,
@@ -99,8 +99,7 @@ router.get('/', getUser, isSeniorStaff, async (req: Request, res: Response, next
 
 router.get('/own', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 10;
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 
 		const amount = await FeedbackModel.countDocuments({
 			approved: true,
@@ -162,7 +161,7 @@ router.post(
 				position,
 				comments,
 				anon,
-			} = req.body as {
+			} = (req.body ?? {}) as {
 				controller: number;
 				rating: number;
 				position: string;
@@ -172,6 +171,12 @@ router.post(
 
 			if (controllerCid === req.user.cid) {
 				throwForbiddenException('You cannot submit feedback about yourself');
+			}
+
+			const cleanComments = sanitizeInput(comments);
+
+			if (!cleanComments.trim()) {
+				throwBadRequestException('Comments are required');
 			}
 
 			const controllerExists = await UserModel.exists({
@@ -210,7 +215,7 @@ router.post(
 				controllerCid,
 				rating,
 				position,
-				comments,
+				comments: cleanComments,
 				anonymous: anon === true,
 				approved: false,
 			});
@@ -292,12 +297,10 @@ router.patch(
 	async (req: Request, res: Response, next: NextFunction) => {
 		// Approve feedback
 		try {
-			if (!isValidObjectId(req.params['id'])) {
-				throwBadRequestException('Invalid ID');
-			}
+			const id = requireObjectId(req.params['id']);
 
 			const approved = await FeedbackModel.findOneAndUpdate(
-				{ _id: req.params['id'], approved: false, deleted: { $ne: true } },
+				{ _id: id, approved: false, deleted: { $ne: true } },
 				{
 					approved: true,
 					reviewerCid: req.user.cid,
@@ -306,7 +309,7 @@ router.patch(
 			).exec();
 
 			if (!approved) {
-				const exists = await FeedbackModel.exists({ _id: req.params['id'] }).exec();
+				const exists = await FeedbackModel.exists({ _id: id }).exec();
 
 				if (exists) {
 					throwConflictException('Feedback Already Moderated');
@@ -353,18 +356,16 @@ router.patch(
 	async (req: Request, res: Response, next: NextFunction) => {
 		// Reject feedback
 		try {
-			if (!isValidObjectId(req.params['id'])) {
-				throwBadRequestException('Invalid ID');
-			}
+			const id = requireObjectId(req.params['id']);
 
 			const feedback = await FeedbackModel.findOne({
-				_id: req.params['id'],
+				_id: id,
 				approved: { $ne: true },
 				deleted: { $ne: true },
 			}).exec();
 
 			if (!feedback) {
-				const exists = await FeedbackModel.exists({ _id: req.params['id'] }).exec();
+				const exists = await FeedbackModel.exists({ _id: id }).exec();
 
 				if (exists) {
 					throwConflictException('Feedback Already Moderated');

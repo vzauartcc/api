@@ -8,6 +8,7 @@ import {
 } from '../../helpers/errors.js';
 import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCacheKey, clearCachePrefix, getRedis } from '../../helpers/redis.js';
+import { parsePagination } from '../../helpers/validation.js';
 import { isEventsTeam } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -136,8 +137,7 @@ const invalidateStaffingRequestCaches = async (staffingRequestId?: string) => {
 
 router.get('/', getUser, isEventsTeam, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 10;
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 
 		const count = await StaffingRequestModel.countDocuments({ deleted: false })
 			.cache('5 minutes', COUNT_ALL_CACHE_KEY)
@@ -162,8 +162,7 @@ router.get('/', getUser, isEventsTeam, async (req: Request, res: Response, next:
 
 router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 10;
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 
 		const count = await StaffingRequestModel.countDocuments({
 			deleted: false,

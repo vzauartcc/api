@@ -14,6 +14,7 @@ import {
 	parseSessionTiming,
 	SUBMIT_EDIT_WINDOW_MS,
 } from '../../helpers/trainingSession.js';
+import { parsePagination, requireCid, requireObjectId } from '../../helpers/validation.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
@@ -135,8 +136,7 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			const page = +(req.query['page'] as string) || 1;
-			const limit = +(req.query['limit'] as string) || 20;
+			const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 
 			const amount = await TrainingSessionModel.countDocuments({
 				submitted: true,
@@ -157,7 +157,7 @@ router.get(
 				.populate('instructor', 'fname lname')
 				.populate('milestone', 'name code')
 				.lean()
-				.cache('10 minutes', `sessions-all-page-${page}`)
+				.cache('10 minutes', `sessions-all-page-${page}-limit-${limit}`)
 				.exec();
 
 			return res.status(status.OK).json({ count: amount, sessions });
@@ -169,8 +169,7 @@ router.get(
 
 router.get('/past', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 20;
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 
 		const amount = await TrainingSessionModel.countDocuments({
 			studentCid: req.user.cid,
@@ -193,7 +192,10 @@ router.get('/past', getUser, async (req: Request, res: Response, next: NextFunct
 			.populate('student', 'fname lname')
 			.populate('milestone', 'name code')
 			.lean()
-			.cache('10 minutes', `sessions-past-session-${req.user.cid}-page-${page}`)
+			.cache(
+				'10 minutes',
+				`sessions-past-session-${req.user.cid}-page-${page}-limit-${limit}`,
+			)
 			.exec();
 
 		return res.status(status.OK).json({ count: amount, sessions });
@@ -208,35 +210,29 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (
-				!req.params['cid'] ||
-				req.params['cid'] === 'undefined' ||
-				isNaN(Number(req.params['cid']))
-			) {
-				throwBadRequestException('Invalid CID');
-			}
+			const cid = requireCid(req.params['cid']);
 
-			const controller = await UserModel.findOne({ cid: req.params['cid'] })
+			const controller = await UserModel.findOne({ cid })
 				.select('fname lname cid')
 				.lean()
-				.cache('10 minutes', `user-name-${req.params['cid']}`)
+				.cache('10 minutes', `user-name-${cid}`)
 				.exec();
+
 			if (!controller) {
 				throwNotFoundException('Controller Not Found');
 			}
 
-			const page = +(req.query['page'] as string) || 1;
-			const limit = +(req.query['limit'] as string) || 20;
+			const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 
 			const amount = await TrainingSessionModel.countDocuments({
-				studentCid: req.params['cid'],
+				studentCid: cid,
 				submitted: true,
 				deleted: false,
 			})
-				.cache('10 minutes', `sessions-student-sessions-${req.params['cid']}-count`)
+				.cache('10 minutes', `sessions-student-sessions-${cid}-count`)
 				.exec();
 			const sessions = await TrainingSessionModel.find({
-				studentCid: req.params['cid'],
+				studentCid: cid,
 				deleted: false,
 				submitted: true,
 			})
@@ -248,7 +244,7 @@ router.get(
 				.populate('instructor', 'fname lname')
 				.populate('milestone', 'name code')
 				.lean()
-				.cache('10 minutes', `sessions-student-${req.params['cid']}-page-${page}-limit-${limit}`)
+				.cache('10 minutes', `sessions-student-${cid}-page-${page}-limit-${limit}`)
 				.exec();
 
 			console.log('returning', sessions.length, 'docs');
@@ -290,16 +286,14 @@ router.get(
 
 router.get('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.params['id'] || req.params['id'] === 'undefined') {
-			throwBadRequestException('Invalid ID');
-		}
+		const id = requireObjectId(req.params['id']);
 
-		const session = await TrainingSessionModel.findById(req.params['id'])
+		const session = await TrainingSessionModel.findById(id)
 			.populate('student', 'fname lname cid vis')
 			.populate('instructor', 'fname lname cid')
 			.populate('milestone', 'name code')
 			.lean()
-			.cache('10 minutes', `sessions-session-${req.params['id']}`)
+			.cache('10 minutes', `sessions-session-${id}`)
 			.exec();
 
 		if (!session) {
@@ -334,16 +328,14 @@ router.patch(
 	updateSessionValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
-
+			const id = requireObjectId(req.params['id']);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 			}
 
-			const session = await TrainingSessionModel.findById(req.params['id']).exec();
+			const body = req.body ?? {};
+			const session = await TrainingSessionModel.findById(id).exec();
 			if (!session) {
 				throwNotFoundException('Training Session Not Found');
 			}
@@ -356,26 +348,26 @@ router.patch(
 				throwForbiddenException('OTS Pass/Fail sessions cannot be edited');
 			}
 
-			if (req.body.position !== undefined) session.position = req.body.position;
-			if (req.body.movements !== undefined) session.movements = req.body.movements;
-			if (req.body.progress !== undefined) session.progress = req.body.progress;
-			if (req.body.ots !== undefined) session.ots = req.body.ots;
-			if (req.body.location !== undefined) session.location = req.body.location;
+			if (body.position !== undefined) session.position = body.position;
+			if (body.movements !== undefined) session.movements = body.movements;
+			if (body.progress !== undefined) session.progress = body.progress;
+			if (body.ots !== undefined) session.ots = body.ots;
+			if (body.location !== undefined) session.location = body.location;
 
-			if (req.body.insNotes !== undefined) {
-				if (typeof req.body.insNotes !== 'string' || req.body.insNotes.length > 10_000) {
+			if (body.insNotes !== undefined) {
+				if (typeof body.insNotes !== 'string' || body.insNotes.length > 10_000) {
 					throwBadRequestException('Invalid Instructor Notes');
 				}
 
-				session.insNotes = req.body.insNotes;
+				session.insNotes = body.insNotes;
 			}
 
-			if (req.body.studentNotes !== undefined && req.body.studentNotes !== null) {
-				if (typeof req.body.studentNotes !== 'string' || req.body.studentNotes.length > 10_000) {
+			if (body.studentNotes !== undefined && body.studentNotes !== null) {
+				if (typeof body.studentNotes !== 'string' || body.studentNotes.length > 10_000) {
 					throwBadRequestException('Invalid Student Notes');
 				}
 
-				session.studentNotes = sanitizeInput(req.body.studentNotes);
+				session.studentNotes = sanitizeInput(body.studentNotes);
 			}
 
 			await session.save();
@@ -399,16 +391,13 @@ router.patch(
 	updateSubmitValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
-
+			const id = requireObjectId(req.params['id']);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 			}
 
-			const session = await TrainingSessionModel.findById(req.params['id']).exec();
+			const session = await TrainingSessionModel.findById(id).exec();
 
 			if (!session) {
 				throwNotFoundException('Training Session Not Found');
@@ -435,7 +424,8 @@ router.patch(
 				);
 			}
 
-			const { start, end, duration } = parseSessionTiming(req.body);
+			const body = req.body ?? {};
+			const { start, end, duration } = parseSessionTiming(body);
 
 			if (!session.vatusaId || session.vatusaId === 0) {
 				let vatusaId = 0;
@@ -444,13 +434,13 @@ router.patch(
 					const vatusaRes = await vatusaApi.post(`/user/${session.studentCid}/training/record`, {
 						instructor_id: session.instructorCid,
 						session_date: DateTime.fromJSDate(start).toFormat('y-MM-dd HH:mm'),
-						position: req.body.position,
+						position: body.position,
 						duration: duration,
-						movements: req.body.movements,
-						score: req.body.progress,
-						notes: sanitizeInput(req.body.studentNotes),
-						ots_status: req.body.ots,
-						location: req.body.location,
+						movements: body.movements,
+						score: body.progress,
+						notes: sanitizeInput(body.studentNotes),
+						ots_status: body.ots,
+						location: body.location,
 						is_cbt: false,
 						solo_granted: false,
 					});
@@ -465,13 +455,13 @@ router.patch(
 			} else {
 				await vatusaApi.put(`/training/record/${session.vatusaId}`, {
 					session_date: DateTime.fromJSDate(start).toFormat('y-MM-dd HH:mm'),
-					position: req.body.position,
+					position: body.position,
 					duration: duration,
-					movements: req.body.movements,
-					score: req.body.progress,
-					notes: sanitizeInput(req.body.studentNotes),
-					ots_status: req.body.ots,
-					location: req.body.location,
+					movements: body.movements,
+					score: body.progress,
+					notes: sanitizeInput(body.studentNotes),
+					ots_status: body.ots,
+					location: body.location,
 				});
 			}
 
@@ -479,15 +469,15 @@ router.patch(
 				session.submittedAt = new Date();
 			}
 
-			session.position = req.body.position;
-			session.movements = req.body.movements;
-			session.progress = req.body.progress;
-			session.ots = req.body.ots;
-			session.location = req.body.location;
+			session.position = body.position;
+			session.movements = body.movements;
+			session.progress = body.progress;
+			session.ots = body.ots;
+			session.location = body.location;
 			session.startTime = start;
 			session.endTime = end;
-			session.studentNotes = sanitizeInput(req.body.studentNotes);
-			session.insNotes = req.body.insNotes;
+			session.studentNotes = sanitizeInput(body.studentNotes);
+			session.insNotes = body.insNotes;
 			session.duration = duration;
 			await session.save();
 
@@ -534,11 +524,9 @@ router.delete(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
+			const id = requireObjectId(req.params['id']);
 
-			const session = await TrainingSessionModel.findById(req.params['id']).exec();
+			const session = await TrainingSessionModel.findById(id).exec();
 
 			if (!session) {
 				throwNotFoundException('Training Session Not Found');
@@ -579,24 +567,25 @@ router.post(
 				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 			}
 
-			const { start, end, duration } = parseSessionTiming(req.body);
+			const body = req.body ?? {};
+			const { start, end, duration } = parseSessionTiming(body);
 
-			await validateSessionReferences(req.body.student, req.body.milestone);
+			await validateSessionReferences(body.student, body.milestone);
 
 			await TrainingSessionModel.create({
-				studentCid: req.body.student,
+				studentCid: body.student,
 				instructorCid: req.user.cid,
-				milestoneCode: req.body.milestone,
-				position: req.body.position,
+				milestoneCode: body.milestone,
+				position: body.position,
 				startTime: start,
 				endTime: end,
-				progress: req.body.progress,
+				progress: body.progress,
 				duration: duration,
-				movements: req.body.movements,
-				location: req.body.location,
-				ots: req.body.ots,
-				studentNotes: sanitizeInput(req.body.studentNotes),
-				insNotes: req.body.insNotes,
+				movements: body.movements,
+				location: body.location,
+				ots: body.ots,
+				studentNotes: sanitizeInput(body.studentNotes),
+				insNotes: body.insNotes,
 				submitted: false,
 			});
 
@@ -623,23 +612,24 @@ router.post(
 				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 			}
 
-			const { start, end, duration } = parseSessionTiming(req.body);
+			const body = req.body ?? {};
+			const { start, end, duration } = parseSessionTiming(body);
 
-			await validateSessionReferences(req.body.student, req.body.milestone);
+			await validateSessionReferences(body.student, body.milestone);
 
 			let vatusaId = 0;
 
 			if (!zau.isDev) {
-				const vatusaRes = await vatusaApi.post(`/user/${req.body.student}/training/record`, {
+				const vatusaRes = await vatusaApi.post(`/user/${body.student}/training/record`, {
 					instructor_id: req.user.cid,
 					session_date: DateTime.fromJSDate(start).toFormat('y-MM-dd HH:mm'),
-					position: req.body.position,
+					position: body.position,
 					duration: duration,
-					movements: req.body.movements,
-					score: req.body.progress,
-					notes: sanitizeInput(req.body.studentNotes),
-					ots_status: req.body.ots,
-					location: req.body.location,
+					movements: body.movements,
+					score: body.progress,
+					notes: sanitizeInput(body.studentNotes),
+					ots_status: body.ots,
+					location: body.location,
 					is_cbt: false,
 					solo_granted: false,
 				});
@@ -650,19 +640,19 @@ router.post(
 			}
 
 			const doc = await TrainingSessionModel.create({
-				studentCid: req.body.student,
+				studentCid: body.student,
 				instructorCid: req.user.cid,
-				milestoneCode: req.body.milestone,
-				position: req.body.position,
+				milestoneCode: body.milestone,
+				position: body.position,
 				startTime: start,
 				endTime: end,
-				progress: req.body.progress,
+				progress: body.progress,
 				duration: duration,
-				movements: req.body.movements,
-				location: req.body.location,
-				ots: req.body.ots,
-				studentNotes: sanitizeInput(req.body.studentNotes),
-				insNotes: req.body.insNotes,
+				movements: body.movements,
+				location: body.location,
+				ots: body.ots,
+				studentNotes: sanitizeInput(body.studentNotes),
+				insNotes: body.insNotes,
 				submitted: true,
 				submittedAt: new Date(),
 				vatusaId,

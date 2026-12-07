@@ -7,6 +7,7 @@ import {
 } from '../../helpers/errors.js';
 import { isAttemptExpired, sanitizeTimeSpent } from '../../helpers/exam.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination } from '../../helpers/validation.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -137,8 +138,7 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			const page = +(req.query['page'] as string) || 1;
-			const limit = +(req.query['limit'] as string) || 10;
+			const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 			const exam = (req.query['exam'] as string) || '';
 			const examStatus = (req.query['status'] as string) || '';
 			const student = +(req.query['user'] as string) || 0;

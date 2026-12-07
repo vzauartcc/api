@@ -11,6 +11,7 @@ import {
 	throwUnauthorizedException,
 } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination } from '../../helpers/validation.js';
 import {
 	issueOAuthState,
 	OAUTH_BROWSER_COOKIE,
@@ -339,8 +340,7 @@ router.get('/sessions', getUser, async (req: Request, res: Response, next: NextF
 //#region Notifications
 router.get('/notifications', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = Math.max(1, +(req.query['page'] as string) || 1);
-		const limit = Math.min(100, Math.max(1, +(req.query['limit'] as string) || 10));
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 
 		const unread = await NotificationModel.countDocuments({
 			deleted: false,

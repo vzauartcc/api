@@ -11,6 +11,7 @@ import {
 import { sendMail } from '../../helpers/mailer.js';
 import { getUsersWithPrivacy } from '../../helpers/mongodb.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination } from '../../helpers/validation.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import {
@@ -176,8 +177,7 @@ router.get('/oi', async (_req: Request, res: Response, next: NextFunction) => {
 });
 
 router.get('/log', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
-	const page = +(req.query['page'] as string) || 1;
-	const limit = +(req.query['limit'] as string) || 20;
+	const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 	const action = +(req.query['action'] as string);
 
 	const actionQuery: Record<string, unknown> = {};

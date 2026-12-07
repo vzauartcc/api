@@ -1,12 +1,13 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { isValidObjectId } from 'mongoose';
 import {
 	throwBadRequestException,
 	throwInternalServerErrorException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import { sanitizeInput } from '../../helpers/html.js';
 import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
+import { requireObjectId } from '../../helpers/validation.js';
 import { vatusaApi, type IVisitingStatus } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { isManagement } from '../../middleware/auth.js';
@@ -97,21 +98,27 @@ router.get('/', getUser, isManagement, async (_req: Request, res: Response, next
 
 router.post('/', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const body = req.body ?? {};
+
+		if (typeof body.email !== 'string' || !body.email.trim()) {
+			throwBadRequestException('Email is required');
+		}
+
 		const userData = {
 			cid: req.user.cid,
 			fname: req.user.fname,
 			lname: req.user.lname,
 			rating: req.user.ratingLong,
-			email: req.body.email,
-			home: req.body.facility,
-			reason: req.body.reason,
+			email: body.email.trim(),
+			home: typeof body.facility === 'string' ? body.facility.trim() : undefined,
+			reason: typeof body.reason === 'string' ? sanitizeInput(body.reason).trim() : undefined,
 		};
 
 		await VisitApplicationModel.create(userData);
 		await clearCachePrefix('visit-applications');
 
 		sendMail({
-			to: req.body.email,
+			to: userData.email,
 			subject: `Visiting Application Received | Chicago ARTCC`,
 			template: 'visitReceived',
 			context: {
@@ -205,11 +212,9 @@ router.patch(
 	isManagement,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!isValidObjectId(req.params['id'])) {
-				throwBadRequestException('Invalid ID');
-			}
+			const id = requireObjectId(req.params['id']);
 
-			const application = await VisitApplicationModel.findById(req.params['id']).exec();
+			const application = await VisitApplicationModel.findById(id).exec();
 			if (!application) {
 				throwNotFoundException('Visiting Application Not Found');
 			}
@@ -227,7 +232,7 @@ router.patch(
 
 			await application.delete();
 			await clearCachePrefix('visit-applications');
-			await clearCacheKey(`visit-application-${req.params['id']}`);
+			await clearCacheKey(`visit-application-${id}`);
 
 			const user = await UserModel.findOne({ cid: application.cid })
 				.cache('10 minutes', `user-${application.cid}`)
@@ -286,13 +291,17 @@ router.delete(
 	isManagement,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!isValidObjectId(req.params['id'])) {
-				throwBadRequestException('Invalid ID');
-			}
+			const id = requireObjectId(req.params['id']);
 
-			const application = await VisitApplicationModel.findById(req.params['id']).exec();
+			const application = await VisitApplicationModel.findById(id).exec();
 			if (!application) {
 				throwNotFoundException('Visiting Application Not Found');
+			}
+
+			const reason = typeof req.body?.reason === 'string' ? sanitizeInput(req.body.reason).trim() : '';
+
+			if (!reason) {
+				throwBadRequestException('Reason is required');
 			}
 
 			await application.delete();
@@ -311,14 +320,14 @@ router.delete(
 				template: 'visitRejected',
 				context: {
 					name: `${user.name}`,
-					reason: req.body.reason,
+					reason,
 				},
 			});
 
 			await DossierModel.create({
 				by: req.user.cid,
 				affected: user.cid,
-				action: `%b rejected the visiting application for %a: ${req.body.reason}`,
+				action: `%b rejected the visiting application for %a: ${reason}`,
 				actionType: ACTION_TYPE.REJECT_VISIT,
 			});
 

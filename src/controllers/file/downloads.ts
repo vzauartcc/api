@@ -12,6 +12,7 @@ import {
 	isSafeKey,
 	sanitizeFileName,
 } from '../../helpers/s3.js';
+import { requireObjectId } from '../../helpers/validation.js';
 import { isStaff } from '../../middleware/auth.js';
 import getUser, { isUserValid } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -46,13 +47,11 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 
 router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.params['id'] || req.params['slug'] === 'undefined') {
-			throwBadRequestException('Invalid ID');
-		}
+		const id = requireObjectId(req.params['id']);
 
-		const download = await DownloadModel.findById(req.params['id'])
+		const download = await DownloadModel.findById(id)
 			.lean()
-			.cache('5 minutes', `download-${req.params['id']}`)
+			.cache('5 minutes', `download-${id}`)
 			.exec();
 
 		if (!download) {
@@ -145,11 +144,9 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 
 router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.params['id'] || req.params['id'] === 'undefined') {
-			throwBadRequestException('Invalid ID');
-		}
+		const id = requireObjectId(req.params['id']);
 
-		const download = await DownloadModel.findById(req.params['id']).exec();
+		const download = await DownloadModel.findById(id).exec();
 		if (!download) {
 			throwNotFoundException('Download Not Found');
 		}
@@ -157,7 +154,7 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 		let s3Url = '';
 
 		if (!req.body.fileType) {
-			await DownloadModel.findByIdAndUpdate(req.params['id'], {
+			await DownloadModel.findByIdAndUpdate(id, {
 				name: req.body.name,
 				description: req.body.description,
 				category: req.body.category,
@@ -204,7 +201,7 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 				'downloads',
 			);
 
-			await DownloadModel.findByIdAndUpdate(req.params['id'], {
+			await DownloadModel.findByIdAndUpdate(id, {
 				name: req.body.name,
 				description: req.body.description,
 				category: req.body.category,
@@ -230,11 +227,9 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 
 router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.params['id'] || req.params['id'] === 'undefined') {
-			throwBadRequestException('Invalid ID');
-		}
+		const id = requireObjectId(req.params['id']);
 
-		const download = await DownloadModel.findById(req.params['id']).lean().exec();
+		const download = await DownloadModel.findById(id).lean().exec();
 		if (!download) {
 			return res.status(status.NOT_FOUND).json({ error: 'File not found' });
 		}
@@ -243,7 +238,7 @@ router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next
 			await deleteFromS3(`downloads/${download.fileName}`, 'downloads');
 		}
 
-		await DownloadModel.findByIdAndDelete(req.params['id']).exec();
+		await DownloadModel.findByIdAndDelete(id).exec();
 
 		await clearCachePrefix('download');
 

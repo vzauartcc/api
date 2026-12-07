@@ -1,4 +1,7 @@
 import { throwBadRequestException } from './errors.js';
+import { parseDate } from './validation.js';
+
+export { parseDate };
 
 export const FIFTEEN_MINUTES = 15 * 60 * 1000;
 
@@ -18,15 +21,6 @@ export interface ISessionTiming {
 	start: Date;
 	end: Date;
 	duration: string;
-}
-
-export function parseDate(value: unknown, field: string): Date {
-	const date = value instanceof Date ? value : new Date(value as string | number);
-	if (Number.isNaN(date.getTime())) {
-		throwBadRequestException(`Invalid ${field}`);
-	}
-
-	return date;
 }
 
 export function roundToFifteenMinutes(date: Date): Date {

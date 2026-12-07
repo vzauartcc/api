@@ -4,6 +4,7 @@ import discord from '../../helpers/discord.js';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
 import { sanitizeInput, sanitizeTitle } from '../../helpers/html.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination } from '../../helpers/validation.js';
 import zau from '../../helpers/zau.js';
 import { isStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
@@ -33,8 +34,7 @@ const newsValidation = [
 
 router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 20;
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 
 		const amount = await NewsModel.countDocuments({ deleted: false })
 			.cache('5 minutes', 'news-count')
@@ -67,8 +67,8 @@ router.post('/', getUser, isStaff, newsValidation, async (req: Request, res: Res
 			);
 		}
 
-		const { title, content } = req.body;
-		const cleanTitle = sanitizeTitle(title);
+		const { title, content } = req.body ?? {};
+		const cleanTitle = sanitizeTitle(typeof title === 'string' ? title : '');
 		if (cleanTitle.length === 0) {
 			throwBadRequestException('Title must contain visible characters');
 		}
@@ -84,7 +84,7 @@ router.post('/', getUser, isStaff, newsValidation, async (req: Request, res: Res
 
 		await NewsModel.create({
 			title: cleanTitle,
-			content: sanitizeInput(content),
+			content: sanitizeInput(typeof content === 'string' ? content : ''),
 			uriSlug,
 			createdBy: req.user.cid,
 		});
@@ -100,7 +100,10 @@ router.post('/', getUser, isStaff, newsValidation, async (req: Request, res: Res
 
 		try {
 			if (zau.isProd) {
-				const cleanDescription = content.replace(/<\/?[^>]+(>|$)/g, '');
+				const cleanDescription = (typeof content === 'string' ? content : '').replace(
+					/<\/?[^>]+(>|$)/g,
+					'',
+				);
 
 				await discord.sendMessage('486966861632897034', {
 					embeds: [
@@ -173,7 +176,7 @@ router.patch(
 				);
 			}
 
-			const { title, content } = req.body;
+			const { title, content } = req.body ?? {};
 			const newsItem = await NewsModel.findOne({
 				uriSlug: req.params['slug'],
 				deleted: { $ne: true },
@@ -182,7 +185,7 @@ router.patch(
 				throwNotFoundException('News Article Not Found');
 			}
 
-			const cleanTitle = sanitizeTitle(title);
+			const cleanTitle = sanitizeTitle(typeof title === 'string' ? title : '');
 			if (cleanTitle.length === 0) {
 				throwBadRequestException('Title must contain visible characters');
 			}
@@ -199,7 +202,7 @@ router.patch(
 					Date.now().toString().slice(-5);
 			}
 
-			newsItem.content = sanitizeInput(content);
+			newsItem.content = sanitizeInput(typeof content === 'string' ? content : '');
 			newsItem.createdBy = req.user.cid;
 			await newsItem.save();
 
