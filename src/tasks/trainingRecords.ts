@@ -1,8 +1,9 @@
+import type { HydratedDocument } from 'mongoose';
 import { stringSimilarity } from 'string-similarity-js';
-import { sanitizeInput } from '../helpers/html.js';
+import { sanitizeInput, stripTags } from '../helpers/html.js';
 import { clearCachePrefix } from '../helpers/redis.js';
 import { vatusaApi } from '../helpers/vatusa.js';
-import { TrainingSessionModel } from '../models/trainingSession.js';
+import { TrainingSessionModel, type ITrainingSession } from '../models/trainingSession.js';
 
 interface IVatusaResponse {
 	data: IVatusaTrainingRecords[];
@@ -26,6 +27,95 @@ interface IVatusaTrainingRecords {
 	created_at: Date;
 }
 
+interface IVatusaTrainingRecord extends IVatusaTrainingRecords {
+	startTime: Date;
+	endTime: Date;
+}
+
+type TrainingSessionDocument = HydratedDocument<ITrainingSession>;
+
+const NOTES_SIMILARITY_THRESHOLD = 0.9;
+
+const SYNC_LOOKBACK_MS = 365 * 24 * 60 * 60 * 1000;
+
+function notesMatch(a?: string | null, b?: string | null): boolean {
+	const left = stripTags(a ?? '');
+	const right = stripTags(b ?? '');
+
+	if (left === right) return true;
+
+	return stringSimilarity(left, right) >= NOTES_SIMILARITY_THRESHOLD;
+}
+
+function tupleKey(studentCid: number, instructorCid: number, startMs: number): string {
+	return `${studentCid}:${instructorCid}:${startMs}`;
+}
+
+function normalizeRecord(record: IVatusaTrainingRecords): IVatusaTrainingRecord {
+	const startTime = new Date(record.session_date + '+00:00');
+	const endTime = new Date(
+		startTime.getTime() +
+			parseInt(record.duration.slice(0, 2)) * 3_600_000 +
+			parseInt(record.duration.slice(3, 5)) * 60_000,
+	);
+
+	return { ...record, startTime, endTime };
+}
+
+function applyVatusaRecord(
+	session: TrainingSessionDocument,
+	record: IVatusaTrainingRecord,
+): boolean {
+	let changed = false;
+
+	if (!notesMatch(record.notes, session.studentNotes)) {
+		session.studentNotes = sanitizeInput(record.notes);
+		changed = true;
+	}
+
+	if (session.progress !== record.score) {
+		session.progress = record.score;
+		changed = true;
+	}
+
+	if (session.movements !== (record.movements ?? 0)) {
+		session.movements = record.movements ?? 0;
+		changed = true;
+	}
+
+	if (session.location !== record.location) {
+		session.location = record.location;
+		changed = true;
+	}
+
+	if (session.position !== record.position) {
+		session.position = record.position;
+		changed = true;
+	}
+
+	if (session.startTime?.getTime() !== record.startTime.getTime()) {
+		session.startTime = record.startTime;
+		changed = true;
+	}
+
+	if (session.endTime?.getTime() !== record.endTime.getTime()) {
+		session.endTime = record.endTime;
+		changed = true;
+	}
+
+	if (session.ots !== record.ots_status) {
+		session.ots = record.ots_status;
+		changed = true;
+	}
+
+	if (session.duration !== record.duration.slice(0, -3)) {
+		session.duration = record.duration.slice(0, -3);
+		changed = true;
+	}
+
+	return changed;
+}
+
 export async function syncVatusaTrainingRecords() {
 	if (!process.env['VATUSA_API_KEY']) {
 		console.warn('Skipping VATUSA Training Records sync: VATUSA_API_KEY is not set.');
@@ -33,92 +123,119 @@ export async function syncVatusaTrainingRecords() {
 	}
 
 	try {
-		const zauRecords = await TrainingSessionModel.find({}).exec();
+		const zauRecords = await TrainingSessionModel.find({
+			createdAt: { $gte: new Date(Date.now() - SYNC_LOOKBACK_MS) },
+		}).exec();
+
 		if (!zauRecords || zauRecords.length === 0) {
 			console.log('No ZAU training sessions found, skipping sync.');
 			return;
 		}
 
-		const zauSessions = zauRecords.filter((s) => !s.vatusaId || s.vatusaId === 0);
+		const byVatusaId = new Map<number, TrainingSessionDocument>();
+		const byTuple = new Map<string, TrainingSessionDocument>();
+
+		for (const record of zauRecords) {
+			if (record.vatusaId) {
+				byVatusaId.set(record.vatusaId, record);
+			}
+
+			const key = tupleKey(record.studentCid, record.instructorCid, record.startTime.getTime());
+			const existing = byTuple.get(key);
+
+			if (!existing || (existing.vatusaId && !record.vatusaId)) {
+				byTuple.set(key, record);
+			}
+		}
 
 		const { data: vData } = await vatusaApi.get('/facility/zau/training/records');
 
 		if (!vData) return;
 
-		const vatusaData = (vData as IVatusaResponse).data.filter((z) => z.facility_id === 'ZAU');
-		if (!vatusaData || vatusaData.length === 0) {
+		const vatusaData = ((vData as IVatusaResponse).data ?? [])
+			.filter((z) => z.facility_id === 'ZAU')
+			.map(normalizeRecord);
+
+		if (vatusaData.length === 0) {
 			console.log('No VATUSA training sessions found, skipping sync.');
 			return;
+		}
+
+		const vatusaByTuple = new Map<string, IVatusaTrainingRecord[]>();
+
+		for (const record of vatusaData) {
+			const key = tupleKey(record.student_id, record.instructor_id, record.startTime.getTime());
+			const group = vatusaByTuple.get(key);
+
+			if (group) group.push(record);
+			else vatusaByTuple.set(key, [record]);
 		}
 
 		let syncedCount = 0;
 		let addedCount = 0;
 		let updatedCount = 0;
 
-		for (const zau of zauSessions) {
-			const matches = vatusaData.filter(
-				(v) =>
-					v.instructor_id === zau.instructorCid &&
-					v.student_id === zau.studentCid &&
-					v.position === zau.position &&
-					v.location === zau.location &&
-					new Date(v.session_date + '+00:00').getTime() === zau.startTime.getTime() &&
-					zau.studentNotes &&
-					stringSimilarity(v.notes.trim(), zau.studentNotes.trim()) >= 0.9,
+		for (const session of zauRecords) {
+			if (session.vatusaId) continue;
+
+			const key = tupleKey(session.studentCid, session.instructorCid, session.startTime.getTime());
+			const candidates = (vatusaByTuple.get(key) ?? []).filter((record) =>
+				notesMatch(record.notes, session.studentNotes),
 			);
 
-			if (matches.length !== 1) {
-				continue;
-			}
+			if (candidates.length !== 1) continue;
 
-			const match = matches[0]!;
-			zau.vatusaId = match.id;
-			zau.submitted = true;
-			await zau.save();
+			const match = candidates[0]!;
+			session.vatusaId = match.id;
+			session.submitted = true;
+			await session.save();
+			byVatusaId.set(match.id, session);
 			syncedCount++;
 		}
 
 		for (const record of vatusaData) {
-			const matched = zauRecords.find((z) => z.vatusaId === record.id);
+			const matched = byVatusaId.get(record.id);
 
 			if (!matched) {
-				await TrainingSessionModel.create({
+				const key = tupleKey(record.student_id, record.instructor_id, record.startTime.getTime());
+				const existing = byTuple.get(key);
+
+				if (existing) {
+					existing.vatusaId = record.id;
+					existing.submitted = true;
+					await existing.save();
+					byVatusaId.set(record.id, existing);
+					syncedCount++;
+					continue;
+				}
+
+				const created = await TrainingSessionModel.create({
 					studentCid: record.student_id,
 					instructorCid: record.instructor_id,
 					milestoneCode: 'UNKNOWN',
 					position: record.position,
-					startTime: new Date(record.session_date + '+00:00'),
-					endTime: new Date(
-						new Date(record.session_date + '+00:00').getTime() +
-							parseInt(record.duration.slice(0, 2)) * 3_600_000 +
-							parseInt(record.duration.slice(3, 5)) * 60_000,
-					),
+					startTime: record.startTime,
+					endTime: record.endTime,
 					progress: record.score,
 					duration: record.duration.slice(0, -3),
-					movements: record.movements || 0,
+					movements: record.movements ?? 0,
 					location: record.location,
 					ots: record.ots_status,
 					studentNotes: sanitizeInput(record.notes),
 					submitted: true,
+					submittedAt: record.created_at ? new Date(record.created_at) : new Date(),
 					vatusaId: record.id,
 				});
+
+				byVatusaId.set(record.id, created);
+				byTuple.set(key, created);
 				addedCount++;
-			} else {
-				if (stringSimilarity(record.notes, matched.studentNotes || '') < 0.9) {
-					matched.studentNotes = sanitizeInput(record.notes);
-					matched.progress = record.score;
-					matched.movements = record.movements || 0;
-					matched.location = record.location;
-					matched.position = record.position;
-					matched.startTime = new Date(record.session_date + '+00:00');
-					matched.endTime = new Date(
-						new Date(record.session_date + '+00:00').getTime() +
-							parseInt(record.duration.slice(0, 2)) * 3_600_000 +
-							parseInt(record.duration.slice(3, 5)) * 60_000,
-					);
-					await matched.save();
-					updatedCount++;
-				}
+				continue;
+			}
+
+			if (applyVatusaRecord(matched, record)) {
+				await matched.save();
+				updatedCount++;
 			}
 		}
 
@@ -130,7 +247,7 @@ export async function syncVatusaTrainingRecords() {
 
 		console.log(`Synced ${syncedCount} training records from VATUSA.`);
 		console.log(`Added ${addedCount} new training records from VATUSA.`);
-		console.log(`Updated ${updatedCount} training sessions with VATUSA's notes.`);
+		console.log(`Updated ${updatedCount} training sessions with VATUSA's data.`);
 	} catch (err) {
 		console.log('Error syncing VATUSA Training Records', err);
 	}

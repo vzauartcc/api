@@ -1,4 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { body, validationResult } from 'express-validator';
 import { DateTime } from 'luxon';
 import {
 	throwBadRequestException,
@@ -7,17 +8,124 @@ import {
 } from '../../helpers/errors.js';
 import { sanitizeInput } from '../../helpers/html.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import {
+	isOtsLocked,
+	OTS_STATUSES,
+	parseSessionTiming,
+	SUBMIT_EDIT_WINDOW_MS,
+} from '../../helpers/trainingSession.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { NotificationModel } from '../../models/notification.js';
+import { TrainingRequestMilestoneModel } from '../../models/trainingMilestone.js';
 import { TrainingSessionModel } from '../../models/trainingSession.js';
 import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
 
 const router = Router();
-const FIFTEEN = 15 * 60 * 1000;
+
+const MAX_NOTES_LENGTH = 10_000;
+
+const requiredField = (field: string) =>
+	body(field).exists({ values: 'null' }).withMessage('All fields are required');
+
+const sessionFieldValidation = [
+	body('position')
+		.exists({ values: 'null' })
+		.withMessage('All fields are required')
+		.bail()
+		.isString()
+		.withMessage('Invalid Position')
+		.bail()
+		.trim()
+		.notEmpty()
+		.withMessage('All fields are required'),
+	requiredField('startTime'),
+	requiredField('endTime'),
+	requiredField('progress'),
+	requiredField('movements'),
+	requiredField('location'),
+	body('studentNotes')
+		.exists({ values: 'null' })
+		.withMessage('All fields are required')
+		.bail()
+		.isLength({ max: MAX_NOTES_LENGTH })
+		.withMessage(`Student notes must not exceed ${MAX_NOTES_LENGTH} characters`),
+	body('insNotes')
+		.optional({ values: 'null' })
+		.isLength({ max: MAX_NOTES_LENGTH })
+		.withMessage(`Instructor notes must not exceed ${MAX_NOTES_LENGTH} characters`),
+];
+
+const otsValidation = body('ots')
+	.exists({ values: 'null' })
+	.withMessage('All fields are required')
+	.bail()
+	.toInt()
+	.isIn([...OTS_STATUSES])
+	.withMessage('Invalid OTS status');
+
+const updateOtsValidation = body('ots')
+	.optional()
+	.toInt()
+	.isIn([...OTS_STATUSES])
+	.withMessage('Invalid OTS status');
+
+const sessionReferenceValidation = [
+	body('student')
+		.exists({ values: 'null' })
+		.withMessage('All fields are required')
+		.bail()
+		.isInt({ min: 1 })
+		.withMessage('Invalid Student')
+		.toInt(),
+	body('milestone')
+		.exists({ values: 'null' })
+		.withMessage('All fields are required')
+		.bail()
+		.trim()
+		.notEmpty()
+		.withMessage('Invalid Milestone'),
+];
+
+const createSessionValidation = [
+	...sessionFieldValidation,
+	...sessionReferenceValidation,
+	otsValidation,
+];
+
+const updateSubmitValidation = [...sessionFieldValidation, otsValidation];
+
+const updateSessionValidation = [updateOtsValidation];
+
+async function validateSessionReferences(
+	studentCid: unknown,
+	milestoneCode: unknown,
+): Promise<void> {
+	const cid = Number(studentCid);
+
+	if (!Number.isInteger(cid)) {
+		throwBadRequestException('Invalid Student');
+	}
+
+	const student = await UserModel.exists({ cid, member: true });
+
+	if (!student) {
+		throwBadRequestException('Student not found');
+	}
+
+	if (typeof milestoneCode !== 'string' || milestoneCode === '') {
+		throwBadRequestException('Invalid Milestone');
+	}
+
+	const milestone = await TrainingRequestMilestoneModel.exists({ code: milestoneCode });
+
+	if (!milestone) {
+		throwBadRequestException('Invalid Milestone');
+	}
+}
 
 //#region Fetching Sessions
 // Get all sessions with pagination
@@ -223,10 +331,16 @@ router.patch(
 	'/:id/save',
 	getUser,
 	isTrainingStaff,
+	updateSessionValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			if (!req.params['id'] || req.params['id'] === 'undefined') {
 				throwBadRequestException('Invalid ID');
+			}
+
+			const errors = validationResult(req);
+			if (!errors.isEmpty()) {
+				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 			}
 
 			const session = await TrainingSessionModel.findById(req.params['id']).exec();
@@ -236,6 +350,10 @@ router.patch(
 
 			if (session.instructorCid !== req.user.cid && !req.user.isSeniorStaff) {
 				throwForbiddenException('Not Your Training Session');
+			}
+
+			if (session.submitted && isOtsLocked(session.ots)) {
+				throwForbiddenException('OTS Pass/Fail sessions cannot be edited');
 			}
 
 			if (req.body.position !== undefined) session.position = req.body.position;
@@ -278,27 +396,16 @@ router.patch(
 	'/:id/submit',
 	getUser,
 	isTrainingStaff,
+	updateSubmitValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			if (!req.params['id'] || req.params['id'] === 'undefined') {
 				throwBadRequestException('Invalid ID');
 			}
 
-			if (
-				req.body.position === '' ||
-				req.body.progress === null ||
-				req.body.movements === null ||
-				req.body.location === null ||
-				req.body.ots === null ||
-				req.body.studentNotes === null ||
-				(req.body.studentNotes && req.body.studentNotes.length > 10_000) ||
-				(req.body.insNotes && req.body.insNotes.length > 10_000)
-			) {
-				throwBadRequestException('All field are required');
-			}
-
-			if (req.body.ots !== 0 && req.body.ots !== 3) {
-				throwBadRequestException('OTS session notes are locked per VATUSA');
+			const errors = validationResult(req);
+			if (!errors.isEmpty()) {
+				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 			}
 
 			const session = await TrainingSessionModel.findById(req.params['id']).exec();
@@ -311,31 +418,24 @@ router.patch(
 				throwForbiddenException('Not Your Training Session');
 			}
 
-			const start = new Date(
-				Math.round(new Date(req.body.startTime).getTime() / FIFTEEN) * FIFTEEN,
-			);
-			const end = new Date(Math.round(new Date(req.body.endTime).getTime() / FIFTEEN) * FIFTEEN);
+			const isFirstSubmit = !session.submitted;
+			const submittedAt = session.submittedAt ?? session.updatedAt;
 
-			if (start.getTime() >= end.getTime()) {
-				throwBadRequestException('Start time must be before End time');
+			if (session.submitted && isOtsLocked(session.ots)) {
+				throwForbiddenException('OTS Pass/Fail sessions cannot be resubmitted');
 			}
 
-			if (start.getTime() > Date.now()) {
-				throwBadRequestException('Start Time must not be in the future');
+			if (
+				!isFirstSubmit &&
+				submittedAt &&
+				Date.now() - new Date(submittedAt).getTime() > SUBMIT_EDIT_WINDOW_MS
+			) {
+				throwForbiddenException(
+					`Submitted training records can only be edited within ${SUBMIT_EDIT_WINDOW_MS / 3_600_000} hours of submission`,
+				);
 			}
 
-			const maxEnd = new Date();
-			maxEnd.setUTCMinutes(maxEnd.getUTCMinutes() + 30);
-
-			if (end.getTime() > maxEnd.getTime()) {
-				throwBadRequestException('End time must not be in the future');
-			}
-
-			const delta = Math.abs(end.getTime() - start.getTime()) / 1000;
-			const hours = Math.floor(delta / 3600);
-			const minutes = Math.floor(delta / 60) % 60;
-
-			const duration = `${('00' + hours).slice(-2)}:${('00' + minutes).slice(-2)}`;
+			const { start, end, duration } = parseSessionTiming(req.body);
 
 			if (!session.vatusaId || session.vatusaId === 0) {
 				let vatusaId = 0;
@@ -375,6 +475,10 @@ router.patch(
 				});
 			}
 
+			if (!session.submittedAt) {
+				session.submittedAt = new Date();
+			}
+
 			session.position = req.body.position;
 			session.movements = req.body.movements;
 			session.progress = req.body.progress;
@@ -397,21 +501,25 @@ router.patch(
 			await clearCachePrefix('user-sessions');
 			await clearCachePrefix('stats');
 
-			const instructor = await UserModel.findOne({ cid: session.instructorCid })
-				.select('fname lname')
-				.lean()
-				.cache('10 minutes', `user-training-${session.instructorCid}`)
-				.exec();
+			const instructor = isFirstSubmit
+				? await UserModel.findOne({ cid: session.instructorCid })
+					.select('fname lname')
+					.lean()
+					.cache('10 minutes', `user-training-${session.instructorCid}`)
+					.exec()
+				: null;
 
-			NotificationModel.create({
-				recipient: session.studentCid,
-				read: false,
-				title: 'Training Notes Submitted',
-				content: `The training notes from your session with <b>${instructor!.fname + ' ' + instructor!.lname}</b> have been submitted.`,
-				link: `/dash/training/session/${req.params['id']}`,
-			});
+			if (isFirstSubmit) {
+				await NotificationModel.create({
+					recipient: session.studentCid,
+					read: false,
+					title: 'Training Notes Submitted',
+					content: `The training notes from your session with <b>${instructor!.fname + ' ' + instructor!.lname}</b> have been submitted.`,
+					link: `/dash/training/session/${req.params['id']}`,
+				});
 
-			clearCachePrefix(`notifications-${session.studentCid}`);
+				await clearCachePrefix(`notifications-${session.studentCid}`);
+			}
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -440,7 +548,7 @@ router.delete(
 				throwForbiddenException('Not Your Training Session');
 			}
 
-			if (session.ots && session.ots > 0 && session.ots < 3) {
+			if (isOtsLocked(session.ots)) {
 				throwForbiddenException('OTS Sessions Cannot Be Deleted');
 			}
 
@@ -463,50 +571,17 @@ router.post(
 	'/save',
 	getUser,
 	isTrainingStaff,
+	createSessionValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (
-				req.body.student === null ||
-				req.body.milestone === null ||
-				req.body.position === '' ||
-				req.body.startTime === null ||
-				req.body.endTime === null ||
-				req.body.progress === null ||
-				req.body.movements === null ||
-				req.body.location === null ||
-				req.body.ots === null ||
-				req.body.studentNotes === null ||
-				(req.body.studentNotes && req.body.studentNotes.length > 10_000) ||
-				(req.body.insNotes && req.body.insNotes.length > 10_000)
-			) {
-				throwBadRequestException('All fields are required');
+			const errors = validationResult(req);
+			if (!errors.isEmpty()) {
+				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 			}
 
-			const start = new Date(
-				Math.round(new Date(req.body.startTime).getTime() / FIFTEEN) * FIFTEEN,
-			);
-			const end = new Date(Math.round(new Date(req.body.endTime).getTime() / FIFTEEN) * FIFTEEN);
+			const { start, end, duration } = parseSessionTiming(req.body);
 
-			const maxEnd = new Date();
-			maxEnd.setUTCMinutes(maxEnd.getUTCMinutes() + 30);
-
-			if (end.getTime() > maxEnd.getTime()) {
-				throwBadRequestException('End time must not be in the future');
-			}
-
-			if (end < start) {
-				throwBadRequestException('End time must be after Start time');
-			}
-
-			if (start.getTime() > Date.now()) {
-				throwBadRequestException('Start time must not be in the future');
-			}
-
-			const delta = Math.abs(end.getTime() - start.getTime()) / 1000;
-			const hours = Math.floor(delta / 3600);
-			const minutes = Math.floor(delta / 60) % 60;
-
-			const duration = `${('00' + hours).slice(-2)}:${('00' + minutes).slice(-2)}`;
+			await validateSessionReferences(req.body.student, req.body.milestone);
 
 			await TrainingSessionModel.create({
 				studentCid: req.body.student,
@@ -540,51 +615,17 @@ router.post(
 	'/submit',
 	getUser,
 	isTrainingStaff,
+	createSessionValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (
-				req.body.student === null ||
-				req.body.milestone === null ||
-				req.body.position === '' ||
-				req.body.startTime === null ||
-				req.body.endTime === null ||
-				req.body.progress === null ||
-				req.body.movements === null ||
-				req.body.location === null ||
-				req.body.ots === null ||
-				req.body.studentNotes === null ||
-				(req.body.studentNotes && req.body.studentNotes.length > 10_000) ||
-				(req.body.insNotes && req.body.insNotes.length > 10_000)
-			) {
-				throwBadRequestException('All fields are required');
+			const errors = validationResult(req);
+			if (!errors.isEmpty()) {
+				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 			}
 
-			const start = new Date(
-				Math.round(new Date(req.body.startTime).getTime() / FIFTEEN) * FIFTEEN,
-			);
-			const end = new Date(Math.round(new Date(req.body.endTime).getTime() / FIFTEEN) * FIFTEEN);
+			const { start, end, duration } = parseSessionTiming(req.body);
 
-			const maxEnd = new Date();
-			maxEnd.setUTCMinutes(maxEnd.getUTCMinutes() + 30);
-
-			if (end.getTime() > maxEnd.getTime()) {
-				throwBadRequestException('End time must not be in the future');
-			}
-
-			if (end < start) {
-				throwBadRequestException('Start time must be before end time');
-			}
-
-			if (start.getTime() > Date.now()) {
-				throwBadRequestException('Start time must not be in the future');
-			}
-
-			const delta = Math.abs(end.getTime() - start.getTime()) / 1000;
-
-			const hours = Math.floor(delta / 3600);
-			const minutes = Math.floor(delta / 60) % 60;
-
-			const duration = `${('00' + hours).slice(-2)}:${('00' + minutes).slice(-2)}`;
+			await validateSessionReferences(req.body.student, req.body.milestone);
 
 			let vatusaId = 0;
 
@@ -623,6 +664,7 @@ router.post(
 				studentNotes: sanitizeInput(req.body.studentNotes),
 				insNotes: req.body.insNotes,
 				submitted: true,
+				submittedAt: new Date(),
 				vatusaId,
 			});
 

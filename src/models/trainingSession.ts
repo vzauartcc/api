@@ -5,7 +5,7 @@ import type { ITimestamps } from './timestamps.js';
 import type { ITrainingRequestMilestone } from './trainingMilestone.js';
 import type { IUser } from './user.js';
 
-interface ITrainingSession extends SoftDeleteDocument, ITimestamps {
+export interface ITrainingSession extends SoftDeleteDocument, ITimestamps {
 	studentCid: number;
 	instructorCid: number;
 	milestoneCode: string;
@@ -20,6 +20,7 @@ interface ITrainingSession extends SoftDeleteDocument, ITimestamps {
 	studentNotes?: string;
 	insNotes?: string;
 	submitted: boolean;
+	submittedAt?: Date;
 	vatusaId?: number;
 
 	// Virtuals
@@ -44,7 +45,8 @@ const TrainingSessionSchema = new Schema<ITrainingSession>(
 		studentNotes: { type: String },
 		insNotes: { type: String },
 		submitted: { type: Boolean, required: true },
-		vatusaId: { type: Number },
+		submittedAt: { type: Date },
+		vatusaId: { type: Number, index: true },
 	},
 	{ collection: 'trainingSessions', timestamps: true },
 );
