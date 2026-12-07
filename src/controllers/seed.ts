@@ -38,11 +38,12 @@ router.use((_req: Request, res: Response, next: NextFunction) => {
 router.post('/', async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const header = req.headers['x-do-seeding'];
-		if (!header || header !== 'true')
+		if (!header || header !== 'true') {
 			return res.status(status.UNAUTHORIZED).json({
 				message:
 					'Set the "x-do-seeding" header to "true" to seed the database. THIS WILL DELETE ALL DATA IN THE DATABASE!',
 			});
+		}
 
 		// Cleanup data-parser data
 		await PirepModel.deleteMany({});

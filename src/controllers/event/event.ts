@@ -618,6 +618,9 @@ router.post(
 
 				const isFirstChunk = i === 0;
 				const isLastChunk = i + 25 >= positionFields.length;
+				const bannerImage = {
+					url: `${process.env['S3_ORIGIN_ENDPOINT']}/events/` + eventData.bannerUrl,
+				};
 
 				embeds.push({
 					title: isFirstChunk ? trimText(eventData.name, 256) : undefined,
@@ -626,11 +629,7 @@ router.post(
 					footer: !isLastChunk ? undefined : { text: 'Position information provided by WATSN' },
 					fields: chunk,
 					url: `https://www.zauartcc.org/event/${eventData.url}#${i}`,
-					image: !isLastChunk
-						? undefined
-						: {
-								url: `${process.env['S3_ORIGIN_ENDPOINT']}/events/` + eventData.bannerUrl,
-							},
+					image: !isLastChunk ? undefined : bannerImage,
 				});
 			}
 

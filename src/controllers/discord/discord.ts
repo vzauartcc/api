@@ -205,10 +205,11 @@ async function requestToken(options = {} as DiscordOptions): Promise<DiscordToke
 	} else if (options.grantType === 'refresh_token') {
 		obj.refresh_token = options.refreshToken;
 		obj.grant_type = options.grantType;
-	} else
+	} else {
 		throw new Error(
 			'Invalid grant_type provided, it must be either authorization_code or refresh_token',
 		);
+	}
 
 	const encoded_string = encode(obj);
 

@@ -12,15 +12,14 @@ export function userSelector(isStaff: boolean): string {
 
 export async function getUsersWithPrivacy(user: IUser, findOptions = {}) {
 	const isStaff = user.isStaff || user.isTrainingStaff || user.rating >= 11;
-	const projectLName = isStaff
-		? '$lname'
-		: {
-				$cond: {
-					if: { $eq: ['$prefName', true] },
-					then: { $toString: '$cid' },
-					else: '$lname',
-				},
-			};
+	const memberNameProjection = {
+		$cond: {
+			if: { $eq: ['$prefName', true] },
+			then: { $toString: '$cid' },
+			else: '$lname',
+		},
+	};
+	const projectLName = isStaff ? '$lname' : memberNameProjection;
 
 	const scope = isStaff ? 'staff' : 'member';
 	const base = Object.keys(findOptions).length === 0 ? 'users' : 'user';
