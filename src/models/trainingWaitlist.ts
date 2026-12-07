@@ -24,10 +24,12 @@ const TrainingWaitlistSchema = new Schema<ITrainingWaitlist>(
 		availability: [{ type: String }],
 		instructorCid: { type: Number, required: true, default: -1, ref: 'User', index: true },
 		assignedDate: { type: Date },
-		notes: { type: String },
+		notes: { type: String, maxlength: 4000 },
 	},
 	{ collection: 'trainingWaitlist', timestamps: true },
 );
+
+TrainingWaitlistSchema.index({ studentCid: 1 }, { unique: true });
 
 TrainingWaitlistSchema.virtual('certification', {
 	ref: 'TrainingMilestone',

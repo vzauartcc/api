@@ -14,6 +14,54 @@ import status from '../../types/status.js';
 
 const router = Router();
 
+const parseBoolean = (value: unknown) =>
+	value === true || value === 'true' || value === 1 || value === '1';
+
+const isBooleanLike = (value: unknown) =>
+	value === undefined ||
+	[true, false, 1, 0, '1', '0', 'true', 'false'].includes(value as boolean);
+
+function isValidMilestone(body: any): boolean {
+	const code = typeof body?.code === 'string' ? body.code.trim() : '';
+	const name = typeof body?.name === 'string' ? body.name.trim() : '';
+	const certCode = typeof body?.certCode === 'string' ? body.certCode.trim() : '';
+	const rating = Number(body?.rating);
+
+	return (
+		code.length > 0 &&
+		code.length <= 4 &&
+		name.length > 0 &&
+		name.length <= 200 &&
+		certCode.length > 0 &&
+		certCode.length <= 20 &&
+		Number.isInteger(rating) &&
+		rating >= 0 &&
+		rating <= 5 &&
+		isBooleanLike(body?.isActive) &&
+		milestoneTypes.includes(body?.type?.toLowerCase())
+	);
+}
+
+async function createMilestone(body: any) {
+	try {
+		return await TrainingRequestMilestoneModel.create({
+			code: body.code.trim().toUpperCase(),
+			name: body.name.trim(),
+			rating: Number(body.rating),
+			certCode: body.certCode.trim().toLowerCase(),
+			isActive: true,
+			type: body.type.toLowerCase(),
+			order: 99,
+		});
+	} catch (e: any) {
+		if (e?.code === 11000) {
+			throwBadRequestException('Milestone already exists');
+		}
+
+		throw e;
+	}
+}
+
 router.get('/', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const user = await UserModel.findOne({ cid: req.user.cid })
@@ -41,36 +89,21 @@ router.post(
 	isSeniorStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (
-				!req.body?.code?.trim() ||
-				req.body.code.length > 4 ||
-				!req.body.name?.trim() ||
-				!req.body.certCode?.trim() ||
-				req.body.rating < 0 ||
-				req.body.rating > 5 ||
-				!milestoneTypes.includes(req.body.type?.toLowerCase())
-			) {
+			if (!isValidMilestone(req.body) || req.body.name.trim().toUpperCase() === 'UNKNOWN') {
 				throwBadRequestException('Invalid request');
 			}
 
 			const existing = await TrainingRequestMilestoneModel.findOne({
-				code: req.body.code.toUpperCase(),
+				code: req.body.code.trim().toUpperCase(),
 			})
 				.lean()
 				.exec();
-			if (existing || req.body.name.toUpperCase() === 'UNKNOWN') {
+
+			if (existing) {
 				throwBadRequestException('Milestone already exists');
 			}
 
-			const milestone = await TrainingRequestMilestoneModel.create({
-				code: req.body.code.toUpperCase(),
-				name: req.body.name,
-				rating: Number(req.body.rating),
-				certCode: req.body.certCode.toLowerCase(),
-				isActive: true,
-				type: req.body.type.toLowerCase(),
-				order: 99,
-			});
+			const milestone = await createMilestone(req.body);
 
 			await clearCachePrefix('milestone');
 
@@ -87,11 +120,19 @@ router.patch(
 	isSeniorStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.body || !Array.isArray(req.body)) {
+			if (!Array.isArray(req.body) || !req.body.every((id) => typeof id === 'string')) {
 				throwBadRequestException('Invalid request');
 			}
 
-			const data = [...req.body];
+			const data = [...new Set<string>(req.body)];
+
+			if (
+				data.length === 0 ||
+				data.length > 200 ||
+				!data.every((id) => isValidObjectId(id))
+			) {
+				throwBadRequestException('Invalid request');
+			}
 
 			const ops = data.map((id, index) => ({
 				updateOne: {
@@ -120,15 +161,7 @@ router.patch(
 				throwBadRequestException('Invalid ID');
 			}
 
-			if (
-				!req.body?.code?.trim() ||
-				req.body.code.length > 4 ||
-				!req.body.name?.trim() ||
-				!req.body.certCode?.trim() ||
-				req.body.rating < 0 ||
-				req.body.rating > 5 ||
-				!milestoneTypes.includes(req.body.type?.toLowerCase())
-			) {
+			if (!isValidMilestone(req.body)) {
 				throwBadRequestException('Invalid request');
 			}
 
@@ -137,15 +170,29 @@ router.patch(
 				throwNotFoundException('Milestone Not Found');
 			}
 
-			if (milestone.code === 'UNKNOWN') {
+			const code = req.body.code.trim().toUpperCase();
+
+			if (milestone.code === 'UNKNOWN' || code === 'UNKNOWN') {
 				throwForbiddenException('Milestone Cannot Be Modified');
 			}
 
-			milestone.name = req.body.name;
+			if (code !== milestone.code) {
+				const existing = await TrainingRequestMilestoneModel.findOne({ code }).lean().exec();
+
+				if (existing) {
+					throwBadRequestException('Milestone already exists');
+				}
+			}
+
+			milestone.code = code;
+			milestone.name = req.body.name.trim();
 			milestone.rating = Number(req.body.rating);
-			milestone.certCode = req.body.certCode.toLowerCase();
-			milestone.isActive = Boolean(req.body.isActive);
+			milestone.certCode = req.body.certCode.trim().toLowerCase();
 			milestone.type = req.body.type.toLowerCase();
+
+			if (req.body.isActive !== undefined) {
+				milestone.isActive = parseBoolean(req.body.isActive);
+			}
 
 			const updated = await milestone.save();
 
