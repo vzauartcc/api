@@ -25,6 +25,7 @@ const FeedbackSchema = new Schema<IFeedback>(
 	{
 		name: { type: String, required: true },
 		email: { type: String, required: true },
+		// Retained for staff accountability; not exposed by GET /feedback/own.
 		submitter: { type: Number, required: true, index: true },
 		controllerCid: { type: Number, required: true, ref: 'User', index: true },
 		rating: { type: Number, required: true },
