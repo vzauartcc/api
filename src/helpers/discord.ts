@@ -160,6 +160,10 @@ async function getAllGuilds(): Promise<APIGuild[]> {
 	}
 }
 
+// Discord's own limits. The API stores longer event descriptions and truncates on the way out.
+export const DISCORD_EVENT_NAME_MAX = 100;
+export const DISCORD_DESCRIPTION_MAX = 1000;
+
 async function createEvent(
 	name: string,
 	description: string,
@@ -168,11 +172,8 @@ async function createEvent(
 	endTime?: Date,
 ): Promise<APIGuildScheduledEvent> {
 	try {
-		if (!name || name.length > 1000) {
-			throw new RangeError('Event name must be contain 1 to 1000 characters');
-		}
-		if (description && description.length > 1000) {
-			throw new RangeError('Event description must not exceed 1000 characters');
+		if (!name || name.length > DISCORD_EVENT_NAME_MAX) {
+			throw new RangeError(`Event name must contain 1 to ${DISCORD_EVENT_NAME_MAX} characters`);
 		}
 
 		if (Number.isNaN(startTime.getTime())) {
@@ -195,7 +196,7 @@ async function createEvent(
 		return (await discord.post(Routes.guildScheduledEvents('485491681903247361'), {
 			body: {
 				name: name.trim(),
-				description: description.trim() || '',
+				description: description.trim().slice(0, DISCORD_DESCRIPTION_MAX) || '',
 				channel_id: '523250298681294868',
 				scheduled_start_time: startTime.toISOString(),
 				scheduled_end_time: endTime?.toISOString(),
@@ -219,16 +220,11 @@ async function editEvent(
 	options: EditDiscordEventPayload,
 ): Promise<APIGuildScheduledEvent> {
 	try {
-		if (options.name !== undefined && (!options.name.trim() || options.name.length > 1000)) {
-			throw new RangeError('Event name must be contain 1 to 1000 characters');
-		}
-
 		if (
-			options.description !== undefined &&
-			options.description !== null &&
-			options.description.length > 1000
+			options.name !== undefined &&
+			(!options.name.trim() || options.name.length > DISCORD_EVENT_NAME_MAX)
 		) {
-			throw new RangeError('Event description must not exceed 1000 characters');
+			throw new RangeError(`Event name must contain 1 to ${DISCORD_EVENT_NAME_MAX} characters`);
 		}
 
 		if (options.startTime !== undefined) {
@@ -256,7 +252,9 @@ async function editEvent(
 
 		const payload = {
 			...(options.name !== undefined && { name: options.name.trim() }),
-			...(options.description !== undefined && { description: options.description }),
+			...(options.description !== undefined && {
+				description: options.description.slice(0, DISCORD_DESCRIPTION_MAX),
+			}),
 			...(options.startTime !== undefined && {
 				scheduled_start_time: options.startTime.toISOString(),
 			}),
