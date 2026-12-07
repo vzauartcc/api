@@ -88,7 +88,7 @@ router.get('/', userOrInternal, async (req: Request, res: Response, next: NextFu
 					},
 				])
 				.lean({ virtuals: true })
-				.cache('10 minutes', 'users-users-user')
+				.cache('10 minutes', `users-users-user-${req.user.isStaff ? 'staff' : 'member'}`)
 				.exec();
 		}
 
