@@ -219,21 +219,6 @@ router.patch(
 				throwNotFoundException('Visiting Application Not Found');
 			}
 
-			let message = '';
-
-			if (zau.isProd) {
-				try {
-					await vatusaApi.post(`/facility/ZAU/roster/manageVisitor/${application.cid}`);
-				} catch (e) {
-					console.error('error adding user to visiting roster', e);
-					message = 'Unable to add user to VATUSA roster. Please do so manually.';
-				}
-			}
-
-			await application.delete();
-			await clearCachePrefix('visit-applications');
-			await clearCacheKey(`visit-application-${id}`);
-
 			const user = await UserModel.findOne({ cid: application.cid })
 				.cache('10 minutes', `user-${application.cid}`)
 				.exec();
@@ -249,6 +234,7 @@ router.patch(
 			user.member = true;
 			user.vis = true;
 			user.oi = userOi;
+			user.joinDate = user.joinDate ?? new Date();
 
 			const certDates = grantCerts(user.rating, user.certificationDate);
 
@@ -257,6 +243,22 @@ router.patch(
 
 			await user.save();
 			clearUserCache(user.cid);
+			await clearCacheKey('operating-initials-cid');
+
+			let message = '';
+
+			if (zau.isProd) {
+				try {
+					await vatusaApi.post(`/facility/ZAU/roster/manageVisitor/${application.cid}`);
+				} catch (e) {
+					console.error('error adding user to visiting roster', e);
+					message = 'Unable to add user to VATUSA roster. Please do so manually.';
+				}
+			}
+
+			await application.delete();
+			await clearCachePrefix('visit-applications');
+			await clearCacheKey(`visit-application-${id}`);
 
 			try {
 				await sendMailAndWait({
