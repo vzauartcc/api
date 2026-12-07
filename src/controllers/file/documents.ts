@@ -1,7 +1,13 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
-import { deleteFromS3, generateS3SignedUrl } from '../../helpers/s3.js';
+import {
+	deleteFromS3,
+	generateS3SignedUrl,
+	isSafeFileName,
+	isSafeKey,
+	sanitizeFileName,
+} from '../../helpers/s3.js';
 import { isStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { DocumentModel } from '../../models/document.js';
@@ -89,8 +95,8 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 				throwBadRequestException('File type is not supported');
 			}
 
-			if (!req.body.fileName) {
-				throwBadRequestException('File name is required');
+			if (!isSafeFileName(req.body.fileName)) {
+				throwBadRequestException('Invalid file name');
 			}
 
 			if (!req.body.fileSize) {
@@ -106,8 +112,8 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 				throwBadRequestException(`File must be less than ${DOCUMENT_SIZE_LIMIT / 1024 / 1024} MB`);
 			}
 
-			const fileName = `${Date.now()}-${req.body.fileName}`;
-			s3Url = await generateS3SignedUrl(`documents/${fileName}`, fileType, fileSize);
+			const fileName = `${Date.now()}-${sanitizeFileName(req.body.fileName)}`;
+			s3Url = await generateS3SignedUrl(`documents/${fileName}`, fileType, fileSize, 'documents');
 
 			await DocumentModel.create({
 				name,
@@ -199,8 +205,8 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 					throwBadRequestException('File type is not supported');
 				}
 
-				if (!req.body.fileName) {
-					throwBadRequestException('File name is required');
+				if (!isSafeFileName(req.body.fileName)) {
+					throwBadRequestException('Invalid file name');
 				}
 
 				if (!req.body.fileSize) {
@@ -218,12 +224,12 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 					);
 				}
 
-				if (document.fileName) {
-					await deleteFromS3(`documents/${document.fileName}`);
+				if (document.fileName && isSafeKey(`documents/${document.fileName}`, 'documents')) {
+					await deleteFromS3(`documents/${document.fileName}`, 'documents');
 				}
 
-				const fileName = `${Date.now()}-${req.body.fileName}`;
-				s3Url = await generateS3SignedUrl(`documents/${fileName}`, fileType, fileSize);
+				const fileName = `${Date.now()}-${sanitizeFileName(req.body.fileName)}`;
+				s3Url = await generateS3SignedUrl(`documents/${fileName}`, fileType, fileSize, 'documents');
 
 				document.fileName = fileName;
 				document.type = 'file';
@@ -268,8 +274,8 @@ router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next
 			throwNotFoundException('Document Not Found');
 		}
 
-		if (doc.fileName) {
-			deleteFromS3(`documents/${doc.fileName}`);
+		if (doc.fileName && isSafeKey(`documents/${doc.fileName}`, 'documents')) {
+			await deleteFromS3(`documents/${doc.fileName}`, 'documents');
 		}
 
 		await DocumentModel.findByIdAndDelete(req.params['id']).exec();

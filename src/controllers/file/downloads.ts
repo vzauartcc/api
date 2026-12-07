@@ -5,7 +5,13 @@ import {
 	throwNotFoundException,
 } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
-import { deleteFromS3, generateS3SignedUrl } from '../../helpers/s3.js';
+import {
+	deleteFromS3,
+	generateS3SignedUrl,
+	isSafeFileName,
+	isSafeKey,
+	sanitizeFileName,
+} from '../../helpers/s3.js';
 import { isStaff } from '../../middleware/auth.js';
 import getUser, { isUserValid } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -89,8 +95,8 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 			throwBadRequestException('File type is not supported');
 		}
 
-		if (!req.body.fileName) {
-			throwBadRequestException('File name is required');
+		if (!isSafeFileName(req.body.fileName)) {
+			throwBadRequestException('Invalid file name');
 		}
 
 		if (!req.body.fileSize) {
@@ -106,8 +112,13 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 			throwBadRequestException(`File must be less than ${DOWNLOAD_SIZE_LIMIT / 1024 / 1024} MB`);
 		}
 
-		const fileName = `${Date.now()}-${req.body.fileName}`;
-		const s3Url = await generateS3SignedUrl(`downloads/${fileName}`, req.body.fileType, fileSize);
+		const fileName = `${Date.now()}-${sanitizeFileName(req.body.fileName)}`;
+		const s3Url = await generateS3SignedUrl(
+			`downloads/${fileName}`,
+			req.body.fileType,
+			fileSize,
+			'downloads',
+		);
 
 		await DownloadModel.create({
 			name: req.body.name,
@@ -164,8 +175,8 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 				throwBadRequestException('File type is not supported');
 			}
 
-			if (!req.body.fileName) {
-				throwBadRequestException('File name is required');
+			if (!isSafeFileName(req.body.fileName)) {
+				throwBadRequestException('Invalid file name');
 			}
 
 			if (!req.body.fileSize) {
@@ -181,12 +192,17 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 				throwBadRequestException(`File must be less than ${DOWNLOAD_SIZE_LIMIT / 1024 / 1024} MB`);
 			}
 
-			if (download.fileName) {
-				deleteFromS3(`downloads/${download.fileName}`);
+			if (download.fileName && isSafeKey(`downloads/${download.fileName}`, 'downloads')) {
+				await deleteFromS3(`downloads/${download.fileName}`, 'downloads');
 			}
 
-			const fileName = `${Date.now()}-${req.body.fileName}`;
-			s3Url = await generateS3SignedUrl(`downloads/${fileName}`, req.body.fileType, fileSize);
+			const fileName = `${Date.now()}-${sanitizeFileName(req.body.fileName)}`;
+			s3Url = await generateS3SignedUrl(
+				`downloads/${fileName}`,
+				req.body.fileType,
+				fileSize,
+				'downloads',
+			);
 
 			await DownloadModel.findByIdAndUpdate(req.params['id'], {
 				name: req.body.name,
@@ -223,8 +239,8 @@ router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next
 			return res.status(status.NOT_FOUND).json({ error: 'File not found' });
 		}
 
-		if (download.fileName) {
-			await deleteFromS3(`downloads/${download.fileName}`);
+		if (download.fileName && isSafeKey(`downloads/${download.fileName}`, 'downloads')) {
+			await deleteFromS3(`downloads/${download.fileName}`, 'downloads');
 		}
 
 		await DownloadModel.findByIdAndDelete(req.params['id']).exec();

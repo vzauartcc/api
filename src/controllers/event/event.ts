@@ -10,7 +10,14 @@ import {
 	throwNotFoundException,
 } from '../../helpers/errors.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
-import { deleteFromS3, generateS3SignedUrl } from '../../helpers/s3.js';
+import {
+	assertSafeKey,
+	deleteFromS3,
+	generateS3SignedUrl,
+	isSafeFileName,
+	isSafeKey,
+	sanitizeFileName,
+} from '../../helpers/s3.js';
 import zau from '../../helpers/zau.js';
 import { isEventsTeam } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
@@ -558,11 +565,20 @@ router.post(
 			if (typeof event !== 'string' || !event) {
 				throwBadRequestException('Banner identifier is required');
 			}
-			if (imageUrl !== undefined && typeof imageUrl !== 'string') {
+
+			let bannerName: string;
+			try {
+				bannerName = assertSafeKey(`events/${event}`, 'events').slice('events/'.length);
+			} catch {
+				throwBadRequestException('Invalid banner identifier');
+			}
+
+			const derivedImageUrl = `${process.env['S3_ORIGIN_ENDPOINT']}/events/${bannerName}`;
+			if (imageUrl !== undefined && imageUrl !== derivedImageUrl) {
 				throwBadRequestException('Invalid image URL');
 			}
 
-			const eventData = await EventModel.findOne({ bannerUrl: event, deleted: false })
+			const eventData = await EventModel.findOne({ bannerUrl: bannerName, deleted: false })
 				.lean()
 				.exec();
 
@@ -577,7 +593,7 @@ router.post(
 			if (zau.isProd) {
 				try {
 					await discord.editEvent(eventData.discordEventId, {
-						image: imageUrl,
+						image: derivedImageUrl,
 					});
 				} catch (e) {
 					captureMessage('Failed to update Discord event banner', {
@@ -772,8 +788,8 @@ router.post('/', getUser, isEventsTeam, async (req: Request, res: Response, next
 			throwBadRequestException('Banner file type is not supported');
 		}
 
-		if (!req.body.fileName) {
-			throwBadRequestException('File name is required');
+		if (!isSafeFileName(req.body.fileName)) {
+			throwBadRequestException('Invalid file name');
 		}
 
 		if (!req.body.fileSize) {
@@ -788,8 +804,13 @@ router.post('/', getUser, isEventsTeam, async (req: Request, res: Response, next
 			throwBadRequestException(`File must be less than ${BANNER_SIZE_LIMIT / 1024 / 1024} MB`);
 		}
 
-		const fileName = `${Date.now()}-${req.body.fileName}`;
-		const s3Url = await generateS3SignedUrl(`events/${fileName}`, req.body.fileType, fileSize);
+		const fileName = `${Date.now()}-${sanitizeFileName(req.body.fileName)}`;
+		const s3Url = await generateS3SignedUrl(
+			`events/${fileName}`,
+			req.body.fileType,
+			fileSize,
+			'events',
+		);
 
 		let discordEventId;
 		try {
@@ -947,8 +968,8 @@ router.put(
 					throwBadRequestException('File type not supported');
 				}
 
-				if (!req.body.fileName) {
-					throwBadRequestException('File name is required');
+				if (!isSafeFileName(req.body.fileName)) {
+					throwBadRequestException('Invalid file name');
 				}
 
 				if (!req.body.fileSize) {
@@ -963,12 +984,12 @@ router.put(
 					throwBadRequestException(`File must be less than ${BANNER_SIZE_LIMIT / 1024 / 1024} MB`);
 				}
 
-				if (eventData.bannerUrl) {
-					deleteFromS3(`events/${eventData.bannerUrl}`);
+				if (eventData.bannerUrl && isSafeKey(`events/${eventData.bannerUrl}`, 'events')) {
+					await deleteFromS3(`events/${eventData.bannerUrl}`, 'events');
 				}
 
-				const fileName = `${Date.now()}-${req.body.fileName}`;
-				s3Url = await generateS3SignedUrl(`events/${fileName}`, fileType, fileSize);
+				const fileName = `${Date.now()}-${sanitizeFileName(req.body.fileName)}`;
+				s3Url = await generateS3SignedUrl(`events/${fileName}`, fileType, fileSize, 'events');
 
 				eventData.bannerUrl = fileName;
 			}
@@ -1038,8 +1059,8 @@ router.delete(
 			}
 
 			// 🚨 **Delete Banner from S3 If It Exists**
-			if (deleteEvent.bannerUrl) {
-				deleteFromS3(`events/${deleteEvent.bannerUrl}`);
+			if (deleteEvent.bannerUrl && isSafeKey(`events/${deleteEvent.bannerUrl}`, 'events')) {
+				await deleteFromS3(`events/${deleteEvent.bannerUrl}`, 'events');
 			}
 
 			if (deleteEvent.discordEventId) {

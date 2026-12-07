@@ -290,28 +290,111 @@ async function deleteEvent(eventId: string) {
 	}
 }
 
+const SUPPORTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif'];
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_FETCH_TIMEOUT_MS = 5000;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function parseAllowedImageUrl(url: string): URL {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		throw new Error('Invalid image URL');
+	}
+
+	if (parsed.protocol !== 'https:') {
+		throw new Error('Image URL must use HTTPS');
+	}
+
+	const origin = process.env['S3_ORIGIN_ENDPOINT'];
+	if (!origin) {
+		throw new Error('S3 origin is not configured');
+	}
+
+	let allowed: URL;
+	try {
+		allowed = new URL(origin);
+	} catch {
+		throw new Error('S3 origin is not a valid URL');
+	}
+
+	if (parsed.origin !== allowed.origin) {
+		throw new Error('Image URL host is not allowed');
+	}
+
+	return parsed;
+}
+
+function hasExpectedMagicBytes(buffer: Buffer, contentType: string): boolean {
+	switch (contentType) {
+		case 'image/png':
+			return (
+				buffer.length >= PNG_MAGIC.length && buffer.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)
+			);
+		case 'image/jpeg':
+			return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+		case 'image/gif': {
+			const header = buffer.subarray(0, 6).toString('ascii');
+			return header === 'GIF87a' || header === 'GIF89a';
+		}
+		default:
+			return false;
+	}
+}
+
 async function imageUrlToDataUri(url?: string): Promise<string> {
 	if (!url) {
 		return '';
 	}
 
-	const response = await fetch(url);
+	const response = await fetch(parseAllowedImageUrl(url), {
+		signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS),
+		redirect: 'error',
+	});
 
 	if (!response.ok) {
 		throw new Error('Failed to fetch image');
 	}
 
-	const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() as
-		| string
-		| undefined;
+	const contentType = response.headers.get('content-type')?.split(';')[0]?.trim();
 
-	const supportedTypes = ['image/png', 'image/jpeg', 'image/gif'];
-
-	if (!contentType || !supportedTypes.includes(contentType)) {
+	if (!contentType || !SUPPORTED_IMAGE_TYPES.includes(contentType)) {
 		throw new Error('Unsupported media type');
 	}
 
-	const buffer = Buffer.from(await response.arrayBuffer());
+	const declaredLength = Number(response.headers.get('content-length'));
+	if (Number.isFinite(declaredLength) && declaredLength > MAX_IMAGE_BYTES) {
+		throw new Error('Image exceeds maximum size');
+	}
+
+	const reader = response.body?.getReader();
+	if (!reader) {
+		throw new Error('Image response has no body');
+	}
+
+	const chunks: Buffer[] = [];
+	let total = 0;
+
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) {
+			break;
+		}
+
+		total += value.byteLength;
+		if (total > MAX_IMAGE_BYTES) {
+			await reader.cancel();
+			throw new Error('Image exceeds maximum size');
+		}
+
+		chunks.push(Buffer.from(value));
+	}
+
+	const buffer = Buffer.concat(chunks);
+	if (!hasExpectedMagicBytes(buffer, contentType)) {
+		throw new Error('Invalid image content');
+	}
 
 	return `data:${contentType};base64,${buffer.toString('base64')}`;
 }
