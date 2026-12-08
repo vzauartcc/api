@@ -6,8 +6,9 @@ import {
 	throwNotFoundException,
 } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parseDate, requireCid, requireObjectId } from '../../helpers/validation.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
-import zau from '../../helpers/zau.js';
+import zau, { ZAU_FACILITIES } from '../../helpers/zau.js';
 import { isInstructor, isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -48,20 +49,23 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
+			const id = requireObjectId(req.params['id']);
 
-			const solos = await SoloEndorsementModel.findById(req.params['id'])
+			const solo = await SoloEndorsementModel.findOne({
+				_id: id,
+				deleted: false,
+			})
 				.populate('student', 'fname lname')
 				.populate('instructor', 'fname lname')
-				.sort({ expires: 'desc' })
-				.limit(50)
 				.lean({ virtuals: true })
-				.cache('10 minutes', `solo-${req.params['id']}`)
+				.cache('10 minutes', `solo-${id}`)
 				.exec();
 
-			return res.status(status.OK).json(solos);
+			if (!solo) {
+				throwNotFoundException('Solo Endorsement Not Found');
+			}
+
+			return res.status(status.OK).json(solo);
 		} catch (e) {
 			return next(e);
 		}
@@ -78,23 +82,29 @@ router.post(
 				throwBadRequestException('All fields are required');
 			}
 
-			if (!req.body.expirationDate || isNaN(Date.parse(req.body.expirationDate))) {
-				throwBadRequestException('Invalid expiration date');
+			const studentCid = requireCid(req.body.student);
+			const endDate = parseDate(req.body.expirationDate, 'expiration date');
+
+			if (
+				typeof req.body.position !== 'string' ||
+				!ZAU_FACILITIES.includes(req.body.position.slice(0, 3).toUpperCase())
+			) {
+				throwBadRequestException('Invalid position');
 			}
 
-			const student = await UserModel.findOne({ cid: req.body.student }).exec();
+			if (endDate.getTime() <= Date.now()) {
+				throwBadRequestException('Expiration date must be in the future');
+			}
+
+			const student = await UserModel.findOne({ cid: studentCid }).exec();
 			if (!student) {
 				throwNotFoundException('Student Not Found');
 			}
 
 			const today = new Date();
 			const maxDate = new Date(
-				today.getUTCFullYear(),
-				today.getUTCMonth(),
-				today.getUTCDate() + 45,
+				Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 45),
 			);
-
-			const endDate = new Date(req.body.expirationDate);
 
 			if (endDate.getTime() > maxDate.getTime()) {
 				throwBadRequestException('Solo endorsements cannot be issued for more than 45 days');
@@ -118,7 +128,7 @@ router.post(
 				studentCid: student.cid,
 				instructorCid: req.user.cid,
 				position: req.body.position,
-				vatusaId: 0, // VATUSA does not return any data during creation.
+				vatusaId: 0,
 				expires: endDate,
 			});
 
@@ -177,9 +187,11 @@ router.patch(
 			}
 
 			const oldDate = new Date(
-				solo.createdAt.getUTCFullYear(),
-				solo.createdAt.getUTCMonth(),
-				solo.createdAt.getUTCDate() + 90,
+				Date.UTC(
+					solo.createdAt.getUTCFullYear(),
+					solo.createdAt.getUTCMonth(),
+					solo.createdAt.getUTCDate() + 90,
+				),
 			);
 
 			if (newEndDate.getTime() <= solo.expires.getTime()) {
@@ -227,7 +239,7 @@ router.patch(
 					);
 				}
 
-				solo.vatusaId = 0; // VATUSA does not return any data during creation.
+				solo.vatusaId = 0;
 			}
 
 			solo.expires = newEndDate;
@@ -266,12 +278,10 @@ router.delete(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
+			const id = requireObjectId(req.params['id']);
 
 			const solo = await SoloEndorsementModel.findOne({
-				_id: req.params['id'],
+				_id: id,
 				deleted: false,
 			}).exec();
 			if (!solo) {

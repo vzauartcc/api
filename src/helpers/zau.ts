@@ -84,6 +84,8 @@ const activity = {
 	},
 };
 
+export const ZAU_FACILITIES = ['CHI', 'ORD', 'MKE', 'SBN', 'LAF', 'MDW'];
+
 export default {
 	isProd: process.env['NODE_ENV'] === 'production',
 	isDev: process.env['NODE_ENV'] === 'development',

@@ -31,6 +31,20 @@ const TrainingRequestSchema = new Schema<ITrainingRequest>(
 	{ collection: 'trainingRequests', timestamps: true },
 );
 
+TrainingRequestSchema.index({ instructorCid: 1, startTime: 1 });
+TrainingRequestSchema.index(
+	{ studentCid: 1 },
+	{ unique: true, partialFilterExpression: { instructorCid: null, deleted: false } },
+);
+
+TrainingRequestSchema.pre('validate', function (next) {
+	if (this.startTime && this.endTime && this.endTime <= this.startTime) {
+		return next(new Error('End time must be greater than start time'));
+	}
+
+	next();
+});
+
 TrainingRequestSchema.plugin(MongooseDelete, {
 	deletedAt: true,
 });

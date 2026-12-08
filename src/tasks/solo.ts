@@ -2,7 +2,7 @@ import { DateTime } from 'luxon';
 import discord from '../helpers/discord.js';
 import { clearCachePrefix } from '../helpers/redis.js';
 import { vatusaApi } from '../helpers/vatusa.js';
-import zau from '../helpers/zau.js';
+import zau, { ZAU_FACILITIES } from '../helpers/zau.js';
 import { ACTION_TYPE, DossierModel } from '../models/dossier.js';
 import { SoloEndorsementModel } from '../models/soloEndorsement.js';
 
@@ -49,7 +49,6 @@ export async function soloExpiringNotifications() {
 	}
 }
 
-const ZAU_FACILITIES = ['CHI', 'ORD', 'MKE', 'SBN', 'LAF', 'MDW'];
 export async function syncVatusaSoloEndorsements() {
 	try {
 		const { data } = await vatusaApi.get('/solo');
@@ -80,16 +79,14 @@ export async function syncVatusaSoloEndorsements() {
 				continue;
 			}
 
-			const minDate = new Date(new Date(solo.created_at).getTime() - 10_000);
-			const maxDate = new Date(new Date(solo.created_at).getTime() + 10_000);
+			const expires = DateTime.fromJSDate(new Date(solo.expires)).toUTC().startOf('day');
 
 			const exists = await SoloEndorsementModel.findOne({
 				studentCid: solo.cid,
+				position: solo.position,
 				vatusaId: 0,
-				createdAt: {
-					$lte: maxDate,
-					$gte: minDate,
-				},
+				deleted: false,
+				expires: { $gte: expires.toJSDate(), $lt: expires.plus({ days: 1 }).toJSDate() },
 			}).exec();
 			if (exists) {
 				exists.vatusaId = solo.id;
