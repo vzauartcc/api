@@ -26,7 +26,7 @@ export async function getUsersWithPrivacy(user: IUser, findOptions = {}) {
 	const cacheKey = `${base}-${scope}-${JSON.stringify(findOptions)}`;
 
 	const results = await UserModel.aggregate([
-		{ $match: findOptions },
+		{ $match: { ...findOptions, deleted: { $ne: true } } },
 		{
 			$unset: userSelector(isStaff).replaceAll('-', '').split(' '),
 		},

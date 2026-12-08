@@ -45,6 +45,24 @@ export function requireCid(value: unknown, label = 'CID'): number {
 	return cid;
 }
 
+export function boundedInt(
+	value: unknown,
+	min: number,
+	max: number,
+	fallback: number,
+	label = 'Value',
+): number {
+	if (value === undefined || value === null || value === '') return fallback;
+
+	const parsed = Number(value);
+
+	if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+		throwBadRequestException(`${label} must be an integer between ${min} and ${max}`);
+	}
+
+	return parsed;
+}
+
 export function parseDate(value: unknown, label: string): Date {
 	if (value === undefined || value === null || value === '') {
 		throwBadRequestException(`Invalid ${label}`);

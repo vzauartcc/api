@@ -74,7 +74,7 @@ if (!MONGO_CACHE_URI) {
 console.log('Connecting to redis. . . .');
 app.redis = new Redis(`${REDIS_URI}?family=4&connectionName=api`);
 app.redis.on('error', (err) => {
-	throw new Error(`Redis error: ${err}`);
+	console.error('[Redis]', err);
 });
 app.redis.on('connect', () => {
 	console.log('Successfully connected to Redis');
@@ -84,7 +84,7 @@ app.redis.on('connect', () => {
 console.log('Connecting to cache instance. . . .');
 const redisCache = new Redis(`${MONGO_CACHE_URI}?family=4&connectionName=cache`);
 redisCache.on('error', (err) => {
-	throw new Error(`Cache Redis error: ${err}.`);
+	console.error('[Redis Cache]', err);
 });
 redisCache.on('connect', () => {
 	console.log('Successfully connected to Redis Cache');
@@ -278,27 +278,33 @@ app.listen(process.env['PORT'], () => {
 
 console.log(`Starting Reset Split task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('0 9 * * *', { name: 'Reset Split Map', timezone: 'Etc/UTC', catch: true }, () =>
-	resetSplit(app.redis),
+new Cron(
+	'0 9 * * *',
+	{ name: 'Reset Split Map', timezone: 'Etc/UTC', catch: true, protect: true },
+	() => resetSplit(app.redis),
 );
 
 console.log(`Starting Solo Expiration Notification task. . . .`);
 // eslint-disable-next-line no-new
 new Cron(
 	'0 0 * * *',
-	{ name: 'Solo Expiration Notifications', timezone: 'Etc/UTC', catch: true },
+	{ name: 'Solo Expiration Notifications', timezone: 'Etc/UTC', catch: true, protect: true },
 	() => soloExpiringNotifications(),
 );
 
 console.log(`Starting VATUSA Solo Endorsement Sync task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('0 * * * *', { name: 'Solo Endorsement Sync', catch: true }, () =>
+new Cron('0 * * * *', { name: 'Solo Endorsement Sync', catch: true, protect: true }, () =>
 	syncVatusaSoloEndorsements(),
 );
 
 console.log(`Starting Close Old Event Signups task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('30 * * * *', { name: 'Close Old Event Signups', catch: true }, () => closeEventSignups());
+new Cron(
+	'30 * * * *',
+	{ name: 'Close Old Event Signups', catch: true, protect: true },
+	() => closeEventSignups(),
+);
 
 console.log(`Starting Exam Attempt Expiration task. . . .`);
 // eslint-disable-next-line no-new
@@ -308,14 +314,17 @@ new Cron(
 		name: 'Exam Attempt Expiration',
 		timezone: 'Etc/UTC',
 		catch: (err) => console.error('[Exam Attempt Expiration]', err),
+		protect: true,
 	},
 	() => expireExamAttempts(),
 );
 
 console.log(`Starting Neighbor Split fetch task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('*/5 * * * *', { name: 'Sync Neighbor Splits', timezone: 'Etc/UTC', catch: true }, () =>
-	getNeighborSplits(app.redis),
+new Cron(
+	'*/5 * * * *',
+	{ name: 'Sync Neighbor Splits', timezone: 'Etc/UTC', catch: true, protect: true },
+	() => getNeighborSplits(app.redis),
 );
 getNeighborSplits(app.redis);
 
@@ -324,7 +333,7 @@ if (process.env['NODE_ENV'] === 'production') {
 	// eslint-disable-next-line no-new
 	new Cron(
 		'0 6 * * *',
-		{ name: 'Training Record Sync', timezone: 'America/Chicago', catch: true },
+		{ name: 'Training Record Sync', timezone: 'America/Chicago', catch: true, protect: true },
 		() => syncVatusaTrainingRecords(),
 	);
 }

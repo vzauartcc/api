@@ -63,7 +63,7 @@ export interface IUser extends SoftDeleteDocument, ITimestamps {
 	isFacilityTeam: boolean;
 	ratingShort: string;
 	ratingLong: string;
-	certCodeList: string[];
+	certCodesList: string[];
 
 	roles: IRole;
 	certifications: Certification.ICertification[];

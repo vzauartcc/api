@@ -2,7 +2,8 @@ import axios from 'axios';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { DateTime } from 'luxon';
 import type { FlattenMaps } from 'mongoose';
-import { throwBadRequestException } from '../../helpers/errors.js';
+import { throwInternalServerErrorException } from '../../helpers/errors.js';
+import { boundedInt, requireCid } from '../../helpers/validation.js';
 import zau from '../../helpers/zau.js';
 import { hasRole, isStaff, isTrainingStaff } from '../../middleware/auth.js';
 import internalAuth from '../../middleware/internalAuth.js';
@@ -337,9 +338,20 @@ router.get(
 		try {
 			const debugCid = resolveDebugCid(req);
 
-			const period =
-				parseInt(req.query['period'] as string) || zau.activity.period.periodFromDate();
-			const year = parseInt(req.query['year'] as string, 10) || DateTime.utc().year;
+			const period = boundedInt(
+				req.query['period'],
+				1,
+				4,
+				zau.activity.period.periodFromDate(),
+				'period',
+			);
+			const year = boundedInt(
+				req.query['year'],
+				2010,
+				DateTime.utc().year + 1,
+				DateTime.utc().year,
+				'year',
+			);
 			const startofPeriod = zau.activity.period.periodStartFromPeriod(period, year);
 			const endOfPeriod = zau.activity.period.periodEndFromPeriod(period, year);
 			console.log(
@@ -483,12 +495,12 @@ router.get(
 				if (!user.exempt) {
 					if (user.rating === 1) {
 						if (
-							user.obsTime < zau.activity.requirements.observer.seconds &&
+							user.obsTime < zau.activity.requirements.observer.seconds ||
 							user.totalSessions < zau.activity.requirements.observer.trainingSessions
 						) {
 							if (debug) {
 								console.log(
-									`❌ Test User ${cid} flagged tooLow: obsTime (${user.totalTime}s) is less than ${zau.activity.requirements.observer.hours} ${zau.activity.requirements.unit}`,
+									`❌ Test User ${cid} flagged tooLow: OBS time (${user.obsTime}s) / sessions (${user.totalSessions}) below ${zau.activity.requirements.observer.hours} ${zau.activity.requirements.unit} + ${zau.activity.requirements.observer.trainingSessions} sessions`,
 								);
 							}
 							tooLow = true;
@@ -532,19 +544,15 @@ router.post(
 	internalAuth,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (
-				!req.params['cid'] ||
-				req.params['cid'] === 'undefined' ||
-				Array.isArray(req.params['cid']) ||
-				isNaN(Number(req.params['cid']))
-			) {
-				throwBadRequestException('Invalid CID');
-			}
 			const { redis } = req.app;
-			const cid = req.params['cid'];
+			const cid = requireCid(req.params['cid']);
 			const fiftyData = await getFiftyData(cid);
-			redis.set(`FIFTY:${cid}`, fiftyData);
-			redis.expire(`FIFTY:${cid}`, 86400);
+
+			await redis
+				.multi()
+				.set(`FIFTY:${cid}`, String(fiftyData))
+				.expire(`FIFTY:${cid}`, 86400)
+				.exec();
 
 			return res.status(status.CREATED).json();
 		} catch (e) {
@@ -553,13 +561,17 @@ router.post(
 	},
 );
 
-const getFiftyData = async (cid: string) => {
+const getFiftyData = async (cid: number) => {
 	const today = DateTime.utc();
 	const chkDate = today.minus({ days: 60 });
 
 	const { data: fiftyData } = await axios.get(
 		`https://api.vatsim.net/api/ratings/${cid}/atcsessions/?start=${chkDate.toISODate()}&group_by_callsign`,
 	);
+
+	if (!Array.isArray(fiftyData?.results)) {
+		throwInternalServerErrorException('VATSIM returned an unexpected payload');
+	}
 
 	let total = 0;
 
