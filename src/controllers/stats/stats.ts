@@ -494,13 +494,15 @@ router.get(
 
 				if (!user.exempt) {
 					if (user.rating === 1) {
+						// Policy: an OBS is inactive only when both the OBS time and the
+						// training session minimums are unmet.
 						if (
-							user.obsTime < zau.activity.requirements.observer.seconds ||
+							user.obsTime < zau.activity.requirements.observer.seconds &&
 							user.totalSessions < zau.activity.requirements.observer.trainingSessions
 						) {
 							if (debug) {
 								console.log(
-									`❌ Test User ${cid} flagged tooLow: OBS time (${user.obsTime}s) / sessions (${user.totalSessions}) below ${zau.activity.requirements.observer.hours} ${zau.activity.requirements.unit} + ${zau.activity.requirements.observer.trainingSessions} sessions`,
+									`❌ Test User ${cid} flagged tooLow: OBS time (${user.obsTime}s) and training sessions (${user.totalSessions}) both below ${zau.activity.requirements.observer.hours} ${zau.activity.requirements.unit} / ${zau.activity.requirements.observer.trainingSessions} sessions`,
 								);
 							}
 							tooLow = true;
