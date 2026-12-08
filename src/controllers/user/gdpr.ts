@@ -34,22 +34,52 @@ import status from '../../types/status.js';
 import { clearUserCache } from '../controller/utils.js';
 
 const DAYS_30 = 30 * 24 * 60 * 60 * 1000;
+const MAX_ARCHIVE_BYTES = 25 * 1024 * 1024;
 
 const router = Router();
 
 router.post('/request', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (req.user.lastGdrpRequest && Date.now() - req.user.lastGdrpRequest.getTime() < DAYS_30) {
+		const cid = req.user.cid;
+		const claimed = await UserModel.findOneAndUpdate(
+			{
+				cid,
+				$or: [
+					{ lastGdprRequest: null },
+					{ lastGdprRequest: { $lt: new Date(Date.now() - DAYS_30) } },
+				],
+			},
+			{ $set: { lastGdprRequest: new Date() } },
+		).exec();
+
+		if (!claimed) {
 			throwTooManyRequestsException('Only one request is permitted every 30 days.');
 		}
+
+		const previousRequest = claimed.lastGdprRequest ?? null;
+		await clearUserCache(cid).catch((err) => {
+			console.error('GDPR request cache clear failed', { cid, err });
+		});
 
 		res.status(status.OK).json({
 			message:
 				'Your request has been received. We are gathering your data and will send the archive to your email address on file with VATSIM shortly.',
 		});
 
-		void getGdrpData(req.user.cid).catch((err) => {
-			console.error('GDPR export failed', { cid: req.user.cid, err });
+		void getGdprData(cid).catch(async (err) => {
+			console.error('GDPR export failed', { cid, err });
+
+			try {
+				await UserModel.updateOne(
+					{ cid },
+					previousRequest
+						? { $set: { lastGdprRequest: previousRequest } }
+						: { $unset: { lastGdprRequest: '' } },
+				).exec();
+				await clearUserCache(cid);
+			} catch (rollbackErr) {
+				console.error('GDPR export claim rollback failed', { cid, err: rollbackErr });
+			}
 		});
 	} catch (e) {
 		return next(e);
@@ -71,7 +101,10 @@ router.post(
 				throwBadRequestException('Invalid CID');
 			}
 
-			await getGdrpData(Number(req.params['cid']));
+			const cid = Number(req.params['cid']);
+			await getGdprData(cid);
+			await UserModel.updateOne({ cid }, { $set: { lastGdprRequest: new Date() } }).exec();
+			await clearUserCache(cid);
 			return res.status(status.OK).json({ message: 'Export generated and emailed.' });
 		} catch (e) {
 			return next(e);
@@ -79,14 +112,11 @@ router.post(
 	},
 );
 
-async function getGdrpData(cid: number) {
+async function getGdprData(cid: number) {
 	const user = await UserModel.findOne({ cid: cid }).select('+idsToken +discordInfo').lean().exec();
 	if (!user) {
 		throwNotFoundException('User Not Found');
 	}
-
-	await UserModel.findOneAndUpdate({ cid: cid }, { $set: { lastGdrpRequest: new Date() } });
-	await clearUserCache(cid);
 
 	const absences = await AbsenceModel.find({ controller: cid }).lean().exec();
 	const hours = await ControllerHoursModel.find({ cid: cid }).lean().exec();
@@ -282,16 +312,21 @@ async function getGdrpData(cid: number) {
 	// tar-stream's Pack is a streamx stream, not a node stream, so it is only
 	// consumable as an async iterable.
 	const packChunks = pack as unknown as AsyncIterable<Uint8Array>;
+	let tarSize = 0;
 	for await (const chunk of packChunks) {
+		tarSize += chunk.byteLength;
+		if (tarSize > MAX_ARCHIVE_BYTES) {
+			throw new Error(`GDPR export exceeds the ${MAX_ARCHIVE_BYTES} byte archive limit.`);
+		}
 		tarChunks.push(Buffer.from(chunk));
 	}
 
-	const gzBuffer = zlib.gzipSync(Buffer.concat(tarChunks), { level: 9 });
+	const gzBuffer = await gzip(Buffer.concat(tarChunks));
 
 	await sendMailAndWait({
 		to: user!.email,
-		subject: 'GDRP Right to Access Request Serviced',
-		template: 'gdrpRequest',
+		subject: 'GDPR Right to Access Request Serviced',
+		template: 'gdprRequest',
 		context: {
 			name: user!.name,
 			date: new Date(),
@@ -302,8 +337,20 @@ async function getGdrpData(cid: number) {
 	await DossierModel.create({
 		affected: -1,
 		by: cid,
-		action: "%b generated a copy of their data under GDRP's Right to Access.",
-		actionType: ACTION_TYPE.REQUEST_GDRP_DATA,
+		action: "%b generated a copy of their data under GDPR's Right to Access.",
+		actionType: ACTION_TYPE.REQUEST_GDPR_DATA,
+	});
+}
+
+function gzip(buffer: Buffer): Promise<Buffer> {
+	return new Promise((resolve, reject) => {
+		zlib.gzip(buffer, { level: 9 }, (err, result) => {
+			if (err) {
+				reject(err);
+			} else {
+				resolve(result);
+			}
+		});
 	});
 }
 
@@ -426,8 +473,10 @@ router.delete(
 				actionType: ACTION_TYPE.ERASE_USER_DATA,
 			});
 
-			// Full cache reset due to GDRP request.
-			clearCacheKeys();
+			// Full cache reset due to GDPR request.
+			await clearCacheKeys().catch((err) => {
+				console.error('GDPR erasure cache clear failed', { cid: req.params['cid'], err });
+			});
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {

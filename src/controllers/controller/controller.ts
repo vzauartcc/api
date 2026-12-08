@@ -259,7 +259,7 @@ router.get(
 					'Generated IDS Token',
 					'Connected Discord',
 					'Disconnect Discord',
-					'Requested GDRP Data',
+					'Requested GDPR Data',
 					'Erase User Data',
 					'Training Waitlist Signup',
 					'Manual Training Waitlist Signup',

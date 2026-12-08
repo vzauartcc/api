@@ -35,11 +35,11 @@ import { TrainingSessionModel } from '../../models/trainingSession.js';
 import { UserModel, type IUser } from '../../models/user.js';
 import status from '../../types/status.js';
 import { clearUserCache } from '../controller/utils.js';
-import gdrpRouter from './gdrp.js';
+import gdprRouter from './gdpr.js';
 
 const router = Router();
 
-router.use('/gdrp', gdrpRouter);
+router.use('/gdpr', gdprRouter);
 
 router.get('/', userOrInternal, async (req: Request, res: Response, next: NextFunction) => {
 	try {
