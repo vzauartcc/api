@@ -404,18 +404,23 @@ router.delete(
 	},
 );
 
-router.get('/instructors', getUser, async (_req: Request, res: Response, next: NextFunction) => {
-	try {
-		const instructors = await UserModel.find({ roleCodes: { $in: ['ins', 'mtr'] } })
-			.select('fname lname cid')
-			.cache('10 minutes', 'waitlist-instructors')
-			.exec();
+router.get(
+	'/instructors',
+	getUser,
+	isMember,
+	async (_req: Request, res: Response, next: NextFunction) => {
+		try {
+			const instructors = await UserModel.find({ roleCodes: { $in: ['ins', 'mtr'] } })
+				.select('fname lname cid')
+				.cache('10 minutes', 'waitlist-instructors')
+				.exec();
 
-		return res.status(status.OK).json(instructors.sort((a, b) => a.cid - b.cid));
-	} catch (e) {
-		return next(e);
-	}
-});
+			return res.status(status.OK).json(instructors.sort((a, b) => a.cid - b.cid));
+		} catch (e) {
+			return next(e);
+		}
+	},
+);
 
 router.get(
 	'/instructor/:cid',

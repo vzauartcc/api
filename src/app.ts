@@ -71,6 +71,10 @@ if (!MONGO_CACHE_URI) {
 	throw new Error('MONGO_CACHE_URI is not set in environment variables.');
 }
 
+if (!process.env['VATUSA_API_KEY']) {
+	throw new Error('VATUSA_API_KEY is not set in environment variables.');
+}
+
 console.log('Connecting to redis. . . .');
 app.redis = new Redis(`${REDIS_URI}?family=4&connectionName=api`);
 app.redis.on('error', (err) => {
@@ -203,18 +207,12 @@ app.get(['/health', '/healthz'], (_req: Request, res: Response) => {
 });
 
 app.get(['/ready', '/readyz'], (_req: Request, res: Response) => {
-	const checks = {
-		mongo: mongoose.connection.readyState === 1,
-		redis: app.redis.status === 'ready',
-		redisCache: redisCache.status === 'ready',
-	};
+	const ready =
+		mongoose.connection.readyState === 1 &&
+		app.redis.status === 'ready' &&
+		redisCache.status === 'ready';
 
-	const ready = Object.values(checks).every(Boolean);
-
-	return res.status(ready ? 200 : 503).json({
-		status: ready ? 'ready' : 'not ready',
-		checks,
-	});
+	return res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not ready' });
 });
 
 // Sentry error capturing should be after all routes are registered.
