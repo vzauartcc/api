@@ -6,7 +6,7 @@ import {
 	throwNotFoundException,
 } from '../../helpers/errors.js';
 import { sanitizeInput } from '../../helpers/html.js';
-import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
+import { sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { requireObjectId } from '../../helpers/validation.js';
 import { vatusaApi, type IVisitingStatus } from '../../helpers/vatusa.js';
@@ -20,6 +20,9 @@ import status from '../../types/status.js';
 import { checkOI, clearUserCache, grantCerts } from './utils.js';
 
 const router = Router();
+
+const VISIT_APPLICATION_COOLDOWN_DAYS = 30;
+const VISIT_APPLICATION_COOLDOWN_MS = VISIT_APPLICATION_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
 
 router.get('/', getUser, isManagement, async (_req: Request, res: Response, next: NextFunction) => {
 	try {
@@ -115,6 +118,27 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 			throwBadRequestException('Email is required');
 		}
 
+		const openApplication = await VisitApplicationModel.exists({
+			cid: req.user.cid,
+			deleted: { $ne: true },
+		}).exec();
+		if (openApplication) {
+			throwBadRequestException('You already have an open visiting application');
+		}
+
+		const recentApplication = await VisitApplicationModel.findOneWithDeleted({
+			cid: req.user.cid,
+			createdAt: { $gte: new Date(Date.now() - VISIT_APPLICATION_COOLDOWN_MS) },
+		})
+			.select('_id')
+			.lean()
+			.exec();
+		if (recentApplication) {
+			throwBadRequestException(
+				`You may only submit one visiting application every ${VISIT_APPLICATION_COOLDOWN_DAYS} days`,
+			);
+		}
+
 		const userData = {
 			cid: req.user.cid,
 			fname: req.user.fname,
@@ -128,22 +152,22 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 		await VisitApplicationModel.create(userData);
 		await clearCachePrefix('visit-applications');
 
-		sendMail({
+		await sendMailAndWait({
 			to: userData.email,
 			subject: `Visiting Application Received | Chicago ARTCC`,
 			template: 'visitReceived',
 			context: {
 				name: req.user.name,
 			},
-		});
-		sendMail({
+		}).catch((e) => console.error('Failed to send visiting application receipt', e));
+		await sendMailAndWait({
 			to: 'atm@zauartcc.org, datm@zauartcc.org',
 			subject: `New Visiting Application: ${req.user.name} | Chicago ARTCC`,
 			template: 'staffNewVisit',
 			context: {
 				user: userData,
 			},
-		});
+		}).catch((e) => console.error('Failed to send staff visiting application notification', e));
 
 		return res.status(status.CREATED).json();
 	} catch (e) {
@@ -284,7 +308,7 @@ router.patch(
 				message = [message, 'The notification email could not be sent.'].filter(Boolean).join(' ');
 			}
 
-			DossierModel.create({
+			await DossierModel.create({
 				by: req.user.cid,
 				affected: user.cid,
 				action: `%b approved the visiting application for %a.`,
@@ -318,9 +342,6 @@ router.delete(
 				throwBadRequestException('Reason is required');
 			}
 
-			await application.delete();
-			await clearCachePrefix('visit-applications');
-
 			const user = await UserModel.findOne({ cid: application.cid })
 				.cache('10 minutes', `user-${application.cid}`)
 				.exec();
@@ -328,7 +349,10 @@ router.delete(
 				throwNotFoundException('User Not Found');
 			}
 
-			sendMail({
+			await application.delete();
+			await clearCachePrefix('visit-applications');
+
+			await sendMailAndWait({
 				to: user.email,
 				subject: `Visiting Application Rejected | Chicago ARTCC`,
 				template: 'visitRejected',
@@ -336,7 +360,7 @@ router.delete(
 					name: `${user.name}`,
 					reason,
 				},
-			});
+			}).catch((e) => console.error('Failed to send visiting application rejection email', e));
 
 			await DossierModel.create({
 				by: req.user.cid,

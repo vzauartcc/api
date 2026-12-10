@@ -30,6 +30,11 @@ const VisitApplicationSchema = new Schema<IVisitApplication>(
 	{ collection: 'visitApplications', timestamps: true },
 );
 
+VisitApplicationSchema.index(
+	{ cid: 1 },
+	{ unique: true, partialFilterExpression: { deleted: false } },
+);
+
 VisitApplicationSchema.plugin(MongooseDelete, {
 	deletedAt: true,
 });
