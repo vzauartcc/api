@@ -262,6 +262,7 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 				url: req.params['slug'],
 				deleted: false,
 				open: true,
+				eventEnd: { $gt: new Date() },
 				'signups.cid': { $ne: req.user.cid },
 			},
 			{
@@ -276,12 +277,12 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 		).exec();
 
 		if (!event) {
-			// distinguish: event missing / closed / already signed up
+			// distinguish: event missing / closed / ended / already signed up
 			const exists = await EventModel.findOne({
 				url: req.params['slug'],
 				deleted: false,
 			})
-				.select('open signups.cid')
+				.select('open eventEnd signups.cid')
 				.lean()
 				.exec();
 
@@ -290,6 +291,10 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 			}
 
 			if (!exists.open) {
+				throwConflictException('Event signups are closed');
+			}
+
+			if (exists.eventEnd.getTime() <= Date.now()) {
 				throwConflictException('Event signups are closed');
 			}
 
@@ -1155,11 +1160,29 @@ router.patch(
 				throwBadRequestException('Assignment must be an array of positions');
 			}
 
-			const signupCids = new Set(eventData.signups.map((signup) => Number(signup.cid)));
-			const knownPositions = new Set(eventData.positions.map((position) => position.pos));
+			if (assignment.length === 0) {
+				throwBadRequestException('Assignment must contain at least one position');
+			}
 
-			// Project explicitly instead of $set-ing the client array: only these four fields persist.
-			const positions: IEventPositionData[] = assignment.map((entry: unknown) => {
+			const signupCids = new Set(eventData.signups.map((signup) => Number(signup.cid)));
+			const knownPositions = new Map(eventData.positions.map((position) => [position.pos, position]));
+
+			// Merge per `pos`: positions omitted from the payload keep their existing assignment.
+			const merged = new Map<string, IEventPositionData>();
+			for (const position of eventData.positions) {
+				merged.set(position.pos, {
+					pos: position.pos,
+					type: position.type,
+					code: position.code,
+					...(position.takenBy !== undefined && position.takenBy !== null
+						? { takenBy: position.takenBy }
+						: {}),
+				});
+			}
+
+			const seen = new Set<string>();
+
+			for (const entry of assignment) {
 				if (!entry || typeof entry !== 'object') {
 					throwBadRequestException('Invalid position entry');
 				}
@@ -1169,7 +1192,12 @@ router.patch(
 				if (typeof pos !== 'string' || !pos) {
 					throwBadRequestException('Position `pos` is required');
 				}
-				if (!knownPositions.has(pos)) {
+				if (seen.has(pos)) {
+					throwBadRequestException(`Duplicate position: ${pos}`);
+				}
+
+				const definition = knownPositions.get(pos);
+				if (!definition) {
 					throwBadRequestException(`Unknown position: ${pos}`);
 				}
 				if (typeof type !== 'string' || !type) {
@@ -1178,9 +1206,14 @@ router.patch(
 				if (typeof code !== 'string' || !code) {
 					throwBadRequestException(`Position ${pos} is missing \`code\``);
 				}
+				if (type !== definition.type || code !== definition.code) {
+					throwBadRequestException(`Position ${pos} does not match the event definition`);
+				}
+				seen.add(pos);
 
 				if (takenBy === undefined || takenBy === null) {
-					return { pos, type, code };
+					merged.set(pos, { pos, type, code });
+					continue;
 				}
 
 				const cid = Number(takenBy);
@@ -1188,8 +1221,10 @@ router.patch(
 					throwBadRequestException(`CID ${String(takenBy)} is not signed up for this event`);
 				}
 
-				return { pos, type, code, takenBy: cid };
-			});
+				merged.set(pos, { pos, type, code, takenBy: cid });
+			}
+
+			const positions = [...merged.values()];
 
 			const updateResult = await EventModel.updateOne(
 				{ url: eventData.url, deleted: false },
