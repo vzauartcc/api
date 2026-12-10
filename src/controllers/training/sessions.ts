@@ -74,6 +74,20 @@ const updateOtsValidation = body('ots')
 	.isIn([...OTS_STATUSES])
 	.withMessage('Invalid OTS status');
 
+const updateFieldValidation = [
+	body('position')
+		.optional()
+		.isString()
+		.withMessage('Invalid Position')
+		.bail()
+		.trim()
+		.notEmpty()
+		.withMessage('Invalid Position'),
+	body('movements').optional().toInt().isInt().withMessage('Invalid Movements'),
+	body('progress').optional().toInt().isInt().withMessage('Invalid Progress'),
+	body('location').optional().toInt().isInt().withMessage('Invalid Location'),
+];
+
 const sessionReferenceValidation = [
 	body('student')
 		.exists({ values: 'null' })
@@ -99,7 +113,7 @@ const createSessionValidation = [
 
 const updateSubmitValidation = [...sessionFieldValidation, otsValidation];
 
-const updateSessionValidation = [updateOtsValidation];
+const updateSessionValidation = [updateOtsValidation, ...updateFieldValidation];
 
 async function validateSessionReferences(
 	studentCid: unknown,

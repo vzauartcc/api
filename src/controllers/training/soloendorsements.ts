@@ -19,6 +19,8 @@ import status from '../../types/status.js';
 
 const router = Router();
 
+const SOLO_POSITION_REGEX = /^[A-Z]{2,3}(_[A-Z0-9]{1,3})?_(DEL|GND|TWR|APP|DEP|CTR)$/;
+
 router.get(
 	'/',
 	getUser,
@@ -88,10 +90,13 @@ router.post(
 
 			if (
 				typeof req.body.position !== 'string' ||
+				!SOLO_POSITION_REGEX.test(req.body.position.toUpperCase()) ||
 				!ZAU_FACILITIES.includes(req.body.position.slice(0, 3).toUpperCase())
 			) {
 				throwBadRequestException('Invalid position');
 			}
+
+			const position = req.body.position.toUpperCase();
 
 			if (endDate.getTime() <= Date.now()) {
 				throwBadRequestException('Expiration date must be in the future');
@@ -115,7 +120,7 @@ router.post(
 				try {
 					await vatusaApi.post('/solo', {
 						cid: student.cid,
-						position: req.body.position,
+						position,
 						expDate: DateTime.fromJSDate(endDate).toUTC().toFormat('yyyy-MM-dd'),
 					});
 				} catch (err) {
@@ -128,7 +133,7 @@ router.post(
 			const solo = await SoloEndorsementModel.create({
 				studentCid: student.cid,
 				instructorCid: user.cid,
-				position: req.body.position,
+				position,
 				vatusaId: 0,
 				expires: endDate,
 			});

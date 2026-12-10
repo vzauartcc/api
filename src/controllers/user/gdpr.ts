@@ -384,7 +384,7 @@ router.delete(
 				!req.params['cid'] ||
 				req.params['cid'] === undefined ||
 				isNaN(Number(req.params['cid'])) ||
-				+req.params['cid'] < 0
+				+req.params['cid'] < 1
 			) {
 				throwBadRequestException('Invalid CID');
 			}
