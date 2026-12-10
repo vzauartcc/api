@@ -1,8 +1,10 @@
+import * as Sentry from '@sentry/node';
 import handlebars from 'handlebars';
 import { DateTime } from 'luxon';
 import nodemailer, { type SendMailOptions } from 'nodemailer';
 import neh from 'nodemailer-express-handlebars';
 import path from 'path';
+import zau from './zau.js';
 
 export interface CustomMailOptions extends SendMailOptions {
 	template?: string;
@@ -41,13 +43,29 @@ transport.use(
 );
 
 export function sendMail(opts: CustomMailOptions): void {
-	void sendMailAndWait(opts).catch(() => {});
+	void sendMailAndWait(opts).catch((err) => {
+		console.error('sendMail failed', {
+			to: opts.to,
+			bcc: opts.bcc,
+			subject: opts.subject,
+			err,
+		});
+		Sentry.captureException(err);
+	});
 }
 
 export async function sendMailAndWait(opts: CustomMailOptions): Promise<void> {
 	if (!process.env['EMAIL_PASSWORD']) {
-		console.warn('sendMail skipped: EMAIL_PASSWORD is not set');
-		return;
+		const err = new Error('sendMail skipped: EMAIL_PASSWORD is not set');
+
+		if (!zau.isProd) {
+			console.warn(err.message, { to: opts.to, bcc: opts.bcc, subject: opts.subject });
+			return;
+		}
+
+		console.error(err.message, { to: opts.to, bcc: opts.bcc, subject: opts.subject });
+		Sentry.captureException(err);
+		throw err;
 	}
 
 	try {

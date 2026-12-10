@@ -98,6 +98,10 @@ const CORS_ORIGIN = process.env['CORS_ORIGIN'];
 if (!CORS_ORIGIN) {
 	throw new Error('CORS_ORIGIN is not set in environment variables.');
 }
+
+if (zau.isProd && !process.env['EMAIL_PASSWORD']) {
+	throw new Error('EMAIL_PASSWORD is not set in environment variables.');
+}
 const origins = CORS_ORIGIN.split('|');
 
 app.use(
