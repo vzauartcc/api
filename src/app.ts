@@ -174,18 +174,22 @@ app.get('/charts', async (req: Request, res: Response, next: NextFunction) => {
 
 		const aptString = req.query['apt'] as string;
 
-		const airports = aptString.split(',');
+		const airports = aptString.split(',').map((raw) => {
+			const element = raw.trim().toUpperCase();
+			const airport = zau.airports.includes(element) ? element : `K${element}`;
 
-		// Airports are now expected to be the ICAO identifier.
-		for (let i = 0; i < airports.length; i++) {
-			const element = airports[i];
-			if (element && element[0] !== 'K' && element?.length !== 4) {
-				airports[i] = 'K' + element;
+			if (!zau.airports.includes(airport)) {
+				throwBadRequestException(`Invalid airport identifier: ${raw}`);
 			}
-		}
+
+			return airport;
+		});
+
+		const params = new URLSearchParams({ airac: '0' });
+		for (const airport of airports) params.append('airport', airport);
 
 		const { data } = await axios.get(
-			`https://api-v2.aviationapi.com/v2/charts/many?airac=0&airport=${airports.join('&airport=')}`,
+			`https://api-v2.aviationapi.com/v2/charts/many?${params.toString()}`,
 		);
 
 		return res.status(200).json(data);
