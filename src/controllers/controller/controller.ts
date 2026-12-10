@@ -1,4 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { body, validationResult } from 'express-validator';
 import { DateTime } from 'luxon';
 import {
 	throwBadRequestException,
@@ -509,8 +510,7 @@ router.get(
 			}
 
 			const totalSeconds = Object.values(hours.total).reduce((acc, cv) => acc + cv, 0);
-			hours.sessionAvg =
-				hours.sessionCount > 0 ? Math.round(totalSeconds / hours.sessionCount) : 0;
+			hours.sessionAvg = hours.sessionCount > 0 ? Math.round(totalSeconds / hours.sessionCount) : 0;
 
 			return res.status(status.OK).json(hours);
 		} catch (e) {
@@ -519,91 +519,127 @@ router.get(
 	},
 );
 
-router.post('/:cid', internalAuth, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		if (
-			!req.params['cid'] ||
-			req.params['cid'] === 'undefined' ||
-			isNaN(Number(req.params['cid']))
-		) {
-			throwBadRequestException('Invalid CID');
-		}
+const createControllerValidation = [
+	body('broadcast').isBoolean().toBoolean().withMessage('broadcast must be a boolean'),
+	body('member').isBoolean().toBoolean().withMessage('member must be a boolean'),
+	body('vis').isBoolean().toBoolean().withMessage('vis must be a boolean'),
+	body('prefName')
+		.optional({ values: 'null' })
+		.isBoolean()
+		.toBoolean()
+		.withMessage('prefName must be a boolean'),
+	body('homeFacility')
+		.optional({ values: 'null' })
+		.isString()
+		.withMessage('homeFacility must be a string'),
+	body('home').optional({ values: 'null' }).isString().withMessage('homeFacility must be a string'),
+];
 
-		const cid = Number(req.params['cid']);
+const requireValid = (req: Request) => {
+	const errors = validationResult(req);
 
-		if (req.body?.cid !== undefined && Number(req.body.cid) !== cid) {
-			throwBadRequestException('CID mismatch');
-		}
-
-		const user = await UserModel.findOne({ cid })
-			.cache('10 minutes', `user-${req.params['cid']}`)
-			.exec();
-		if (user) {
-			throwConflictException('CID Exists');
-		}
-
-		if (!req.body) {
-			throwBadRequestException('No data provided');
-		}
-
-		const rating = Number(req.body.rating);
-
-		const certDates = grantCerts(rating, []);
-
-		const { fname, lname, email, broadcast, member, vis, homeFacility, joinDate, prefName } =
-			req.body;
-
-		const userOi = await checkOI({ fname, lname, oi: '' } as IUser);
-		if (!userOi) {
-			throwInternalServerErrorException('Unable to generate operating initials');
-		}
-
-		await UserModel.create({
-			cid,
-			fname,
-			lname,
-			email,
-			rating,
-			broadcast,
-			member,
-			vis,
-			homeFacility,
-			joinDate,
-			prefName,
-			oi: userOi,
-			certCodes: certDates.map((c) => c.code),
-			certificationDate: certDates,
-		});
-		await clearUserCache(cid);
-		await clearCachePrefix('operating-initials');
-
-		sendMail({
-			to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
-			subject: `New ${req.body.vis ? 'Visitor' : 'Member'}: ${req.body.fname} ${req.body.lname} | Chicago ARTCC`,
-			template: 'newController',
-			context: {
-				name: `${req.body.fname} ${req.body.lname}`,
-				email: req.body.email,
-				cid,
-				rating: zau.ratingsShort[req.body.rating],
-				vis: req.body.vis,
-				type: req.body.vis ? 'visitor' : 'member',
-				home: req.body.vis ? req.body.homeFacility : 'ZAU',
-			},
-		});
-
-		await DossierModel.create({
-			by: -1,
-			affected: cid,
-			action: `%a was created by an external service.`,
-			actionType: ACTION_TYPE.CREATE_USER,
-		});
-
-		return res.status(status.CREATED).json();
-	} catch (e) {
-		return next(e);
+	if (!errors.isEmpty()) {
+		throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 	}
-});
+};
+
+router.post(
+	'/:cid',
+	internalAuth,
+	createControllerValidation,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			requireValid(req);
+
+			if (
+				!req.params['cid'] ||
+				req.params['cid'] === 'undefined' ||
+				isNaN(Number(req.params['cid']))
+			) {
+				throwBadRequestException('Invalid CID');
+			}
+
+			const cid = Number(req.params['cid']);
+
+			if (req.body?.cid !== undefined && Number(req.body.cid) !== cid) {
+				throwBadRequestException('CID mismatch');
+			}
+
+			const user = await UserModel.findOne({ cid })
+				.cache('10 minutes', `user-${req.params['cid']}`)
+				.exec();
+			if (user) {
+				throwConflictException('CID Exists');
+			}
+
+			if (!req.body) {
+				throwBadRequestException('No data provided');
+			}
+
+			const rating = Number(req.body.rating);
+
+			const certDates = grantCerts(rating, []);
+
+			const { fname, lname, email, broadcast, member, vis, homeFacility, joinDate, prefName } =
+				req.body;
+
+			const visitorHome = vis === true ? (homeFacility ?? req.body.home) : homeFacility;
+
+			const roleCodes = sanitizeRoleCodes(req.body.roleCodes ?? [], await getRoles());
+
+			const userOi = await checkOI({ fname, lname, oi: '' } as IUser);
+			if (!userOi) {
+				throwInternalServerErrorException('Unable to generate operating initials');
+			}
+
+			await UserModel.create({
+				cid,
+				fname,
+				lname,
+				email,
+				rating,
+				broadcast,
+				member,
+				vis,
+				homeFacility: visitorHome,
+				joinDate,
+				prefName,
+				roleCodes,
+				oi: userOi,
+				certCodes: certDates.map((c) => c.code),
+				certificationDate: certDates,
+			});
+			await clearUserCache(cid);
+			await clearCachePrefix('operating-initials');
+
+			sendMail({
+				to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
+				subject: `New ${vis ? 'Visitor' : 'Member'}: ${fname} ${lname} | Chicago ARTCC`,
+				template: 'newController',
+				context: {
+					name: `${fname} ${lname}`,
+					email,
+					cid,
+					rating: zau.ratingsShort[rating],
+					vis,
+					type: vis ? 'visitor' : 'member',
+					home: vis ? (visitorHome ?? '') : 'ZAU',
+				},
+			});
+
+			await DossierModel.create({
+				by: -1,
+				affected: cid,
+				action: `%a was created by an external service.`,
+				actionType: ACTION_TYPE.CREATE_USER,
+			});
+
+			return res.status(status.CREATED).json();
+		} catch (e) {
+			return next(e);
+		}
+	},
+);
 
 router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: NextFunction) => {
 	try {
