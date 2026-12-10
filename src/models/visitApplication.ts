@@ -19,7 +19,7 @@ interface IVisitApplication extends SoftDeleteDocument, ITimestamps {
 
 const VisitApplicationSchema = new Schema<IVisitApplication>(
 	{
-		cid: { type: Number, required: true, index: true },
+		cid: { type: Number, required: true },
 		fname: { type: String, required: true },
 		lname: { type: String, required: true },
 		rating: { type: String },
