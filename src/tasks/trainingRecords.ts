@@ -51,12 +51,22 @@ function tupleKey(studentCid: number, instructorCid: number, startMs: number): s
 	return `${studentCid}:${instructorCid}:${startMs}`;
 }
 
-function normalizeRecord(record: IVatusaTrainingRecords): IVatusaTrainingRecord {
+function normalizeRecord(record: IVatusaTrainingRecords): IVatusaTrainingRecord | null {
 	const startTime = new Date(record.session_date + '+00:00');
+	const [hours, minutes, seconds] = record.duration.split(':').map(Number);
+
+	if (
+		!Number.isFinite(startTime.getTime()) ||
+		![hours, minutes, seconds].every((part) => Number.isFinite(part))
+	) {
+		console.warn(
+			`Skipping VATUSA training record ${record.id}: invalid session_date or duration "${record.session_date}" / "${record.duration}".`,
+		);
+		return null;
+	}
+
 	const endTime = new Date(
-		startTime.getTime() +
-			parseInt(record.duration.slice(0, 2)) * 3_600_000 +
-			parseInt(record.duration.slice(3, 5)) * 60_000,
+		startTime.getTime() + hours! * 3_600_000 + minutes! * 60_000 + seconds! * 1_000,
 	);
 
 	return { ...record, startTime, endTime };
@@ -154,7 +164,8 @@ export async function syncVatusaTrainingRecords() {
 
 		const vatusaData = ((vData as IVatusaResponse).data ?? [])
 			.filter((z) => z.facility_id === 'ZAU')
-			.map(normalizeRecord);
+			.map(normalizeRecord)
+			.filter((record): record is IVatusaTrainingRecord => record !== null);
 
 		if (vatusaData.length === 0) {
 			console.log('No VATUSA training sessions found, skipping sync.');
@@ -202,7 +213,7 @@ export async function syncVatusaTrainingRecords() {
 				const key = tupleKey(record.student_id, record.instructor_id, record.startTime.getTime());
 				const existing = byTuple.get(key);
 
-				if (existing) {
+				if (existing && !existing.vatusaId) {
 					existing.vatusaId = record.id;
 					existing.submitted = true;
 					await existing.save();
