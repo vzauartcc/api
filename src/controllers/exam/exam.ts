@@ -210,10 +210,9 @@ router.post(
 			}
 
 			const exam = await ExamModel.findById(id)
-				.populate('questions')
 				.cache('10 minutes', `exam-${id}-questions`)
 				.exec();
-			if (!exam) {
+			if (!exam || exam.deleted === true || !exam.isActive) {
 				throwNotFoundException('Exam Not Found');
 			}
 
@@ -269,7 +268,16 @@ router.post(
 					attemptId = attempt._id;
 					break;
 				} catch (e) {
-					if ((e as { code?: number }).code !== 11000 || retry === 4) throw e;
+					if ((e as { code?: number }).code !== 11000) throw e;
+
+					const keyPattern = (e as { keyPattern?: Record<string, unknown> }).keyPattern;
+					if (keyPattern && !('attemptNumber' in keyPattern)) {
+						throwBadRequestException(
+							'Student already has an outstanding attempt for this exam',
+						);
+					}
+
+					if (retry === 4) throw e;
 				}
 			}
 

@@ -48,12 +48,24 @@ const ExamAttemptSchema = new Schema<IExamAttempt>(
 			required: true,
 		},
 	},
-	{ collection: 'examAttempts', timestamps: true },
+	{ collection: 'examAttempts', timestamps: true, optimisticConcurrency: true },
 );
 
 ExamAttemptSchema.plugin(mongooseLeanVirtuals);
 
 ExamAttemptSchema.index({ examId: 1, student: 1, attemptNumber: 1 }, { unique: true });
+
+ExamAttemptSchema.index(
+	{ examId: 1, student: 1 },
+	{
+		name: 'outstanding_attempt_unique',
+		unique: true,
+		partialFilterExpression: {
+			status: { $in: ['not_started', 'in_progress'] },
+			deleted: false,
+		},
+	},
+);
 
 ExamAttemptSchema.plugin(MongooseDelete, {
 	deletedAt: true,

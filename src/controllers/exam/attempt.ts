@@ -1,7 +1,8 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { isValidObjectId, Types } from 'mongoose';
+import mongoose, { isValidObjectId, Types } from 'mongoose';
 import {
 	throwBadRequestException,
+	throwConflictException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
@@ -212,65 +213,71 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 			throwBadRequestException('Invalid Exam Attempt ID.');
 		}
 
-		const attempt = await ExamAttemptModel.findOne({
-			_id: id,
-			student: req.user.cid,
-			status: { $nin: ['completed', 'timed_out'] },
-			deleted: { $ne: true },
-		}).exec();
-		if (!attempt) {
-			throwNotFoundException('Exam Attempt Not Found.');
+		for (let retry = 0; ; retry++) {
+			const attempt = await ExamAttemptModel.findOne({
+				_id: id,
+				student: req.user.cid,
+				status: { $nin: ['completed', 'timed_out'] },
+				deleted: { $ne: true },
+			}).exec();
+			if (!attempt) {
+				throwNotFoundException('Exam Attempt Not Found.');
+			}
+
+			if (isAttemptExpired(attempt.createdAt)) {
+				throwBadRequestException('Exam Attempt Has Expired.');
+			}
+
+			const question = attempt.questionOrder.find((q) => q.id === questionId);
+
+			if (!question) {
+				throwBadRequestException('Question Not Found In The Exam.');
+			}
+
+			const validResponses = question.options.map((o) => o.id);
+
+			if (!selectedOptions.every((o) => validResponses.includes(o))) {
+				throwBadRequestException('Invalid Response Selected.');
+			}
+
+			const keepResponses = attempt.responses.filter(
+				(r) => r.questionId.toString() !== questionId,
+			);
+			const existingTime =
+				attempt.responses.find((r) => r.questionId.toString() === questionId)?.timeSpent ?? 0;
+
+			attempt.responses =
+				selectedOptions.length === 0
+					? keepResponses
+					: [
+						...keepResponses,
+						{
+							questionId: questionId,
+							selectedOptions: selectedOptions,
+							timeSpent: existingTime + timeSpentMs,
+						},
+					];
+
+			if (!attempt.startTime) {
+				attempt.startTime = new Date();
+			}
+			if (attempt.status === 'not_started') {
+				attempt.status = 'in_progress';
+			}
+
+			attempt.totalTime = (attempt.totalTime ?? 0) + timeSpentMs;
+
+			try {
+				await attempt.save();
+
+				return res.status(status.OK).json({ message: 'Answer saved.' });
+			} catch (e) {
+				if (!(e instanceof mongoose.Error.VersionError)) throw e;
+				if (retry >= 2) {
+					throwConflictException('Exam attempt was modified concurrently, please retry.');
+				}
+			}
 		}
-
-		if (isAttemptExpired(attempt.createdAt)) {
-			throwBadRequestException('Exam Attempt Has Expired.');
-		}
-
-		const question = attempt.questionOrder.find((q) => q.id === questionId);
-
-		if (!question) {
-			throwBadRequestException('Question Not Found In The Exam.');
-		}
-
-		const validResponses = question.options.map((o) => o.id);
-
-		if (!selectedOptions.every((o) => validResponses.includes(o))) {
-			throwBadRequestException('Invalid Response Selected.');
-		}
-
-		const keepResponses = attempt.responses.filter((r) => r.questionId.toString() !== questionId);
-
-		let existingTime = 0;
-		const duplicate = attempt.responses.find((r) => r.questionId.toString() === questionId);
-		if (duplicate) {
-			existingTime = duplicate.timeSpent;
-		}
-
-		if (selectedOptions.length === 0) {
-			attempt.responses = [...keepResponses];
-		} else {
-			const nextQuestionTime = existingTime + timeSpentMs;
-
-			attempt.responses = [
-				...keepResponses,
-				{
-					questionId: questionId,
-					selectedOptions: selectedOptions,
-					timeSpent: nextQuestionTime,
-				},
-			];
-		}
-
-		if (!attempt.startTime) {
-			attempt.startTime = new Date();
-		}
-		if (attempt.status === 'not_started') {
-			attempt.status = 'in_progress';
-		}
-
-		await attempt.save();
-
-		return res.status(status.OK).json({ message: 'Answer saved.' });
 	} catch (e) {
 		return next(e);
 	}
@@ -343,9 +350,27 @@ router.delete(
 );
 
 export async function submitExam(attempt: IExamAttempt, timedOut: boolean) {
+	for (let retry = 0; ; retry++) {
+		try {
+			await scoreAndSaveAttempt(attempt, timedOut);
+			return;
+		} catch (e) {
+			if (!(e instanceof mongoose.Error.VersionError)) throw e;
+			if (retry >= 2) {
+				throwConflictException('Exam attempt was modified concurrently, please retry.');
+			}
+
+			const reloaded = await ExamAttemptModel.findById(attempt._id).exec();
+			if (!reloaded || reloaded.isComplete) return;
+
+			attempt = reloaded;
+		}
+	}
+}
+
+async function scoreAndSaveAttempt(attempt: IExamAttempt, timedOut: boolean) {
 	let correctAnswers = 0;
 	const questions = attempt.questionOrder;
-	let totalTime = 0;
 
 	if (
 		!timedOut &&
@@ -360,8 +385,6 @@ export async function submitExam(attempt: IExamAttempt, timedOut: boolean) {
 	}
 
 	const scoredResponses = attempt.responses.map((response) => {
-		totalTime += response.timeSpent;
-
 		const question = questions.find((q) => q.id === response.questionId.toString());
 		if (!question) {
 			return { ...response, isCorrect: false };
@@ -388,7 +411,10 @@ export async function submitExam(attempt: IExamAttempt, timedOut: boolean) {
 	attempt.grade = timedOut ? 0 : score;
 	attempt.passed = timedOut ? false : passed;
 	attempt.endTime = new Date();
-	attempt.totalTime = totalTime;
+	attempt.totalTime = Math.max(
+		attempt.totalTime ?? 0,
+		attempt.responses.reduce((total, response) => total + response.timeSpent, 0),
+	);
 	attempt.status = timedOut ? 'timed_out' : 'completed';
 
 	await attempt.save();

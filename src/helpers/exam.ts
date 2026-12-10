@@ -1,11 +1,12 @@
 export const RETAKE_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const ATTEMPT_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
+export const MAX_TIME_SPENT_PER_UPDATE_MS = 30 * 60 * 1000;
 export const sanitizeTimeSpent = (value: unknown): number => {
 	const parsed =
 		typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN;
 	if (!Number.isFinite(parsed) || parsed < 0) return 0;
 
-	return parsed;
+	return Math.min(parsed, MAX_TIME_SPENT_PER_UPDATE_MS);
 };
 
 export const isAttemptExpired = (createdAt: Date, now = Date.now()): boolean =>
