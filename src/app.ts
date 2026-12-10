@@ -292,7 +292,12 @@ console.log(`Starting Reset Split task. . . .`);
 // eslint-disable-next-line no-new
 new Cron(
 	'0 9 * * *',
-	{ name: 'Reset Split Map', timezone: 'Etc/UTC', catch: cronCatch('Reset Split Map'), protect: true },
+	{
+		name: 'Reset Split Map',
+		timezone: 'Etc/UTC',
+		catch: cronCatch('Reset Split Map'),
+		protect: true,
+	},
 	() => resetSplit(app.redis),
 );
 

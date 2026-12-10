@@ -6,7 +6,11 @@ import {
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
-import { isAttemptExpired, sanitizeAttemptForStudent, sanitizeTimeSpent } from '../../helpers/exam.js';
+import {
+	isAttemptExpired,
+	sanitizeAttemptForStudent,
+	sanitizeTimeSpent,
+} from '../../helpers/exam.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { parsePagination } from '../../helpers/validation.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
@@ -243,9 +247,7 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 				throwBadRequestException('Invalid Response Selected.');
 			}
 
-			const keepResponses = attempt.responses.filter(
-				(r) => r.questionId.toString() !== questionId,
-			);
+			const keepResponses = attempt.responses.filter((r) => r.questionId.toString() !== questionId);
 			const existingTime =
 				attempt.responses.find((r) => r.questionId.toString() === questionId)?.timeSpent ?? 0;
 

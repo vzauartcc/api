@@ -212,9 +212,7 @@ router.post(
 				throwForbiddenException('Cannot assign exam to self.');
 			}
 
-			const exam = await ExamModel.findById(id)
-				.cache('10 minutes', `exam-${id}-questions`)
-				.exec();
+			const exam = await ExamModel.findById(id).cache('10 minutes', `exam-${id}-questions`).exec();
 			if (!exam || exam.deleted === true || !exam.isActive) {
 				throwNotFoundException('Exam Not Found');
 			}
@@ -275,9 +273,7 @@ router.post(
 
 					const keyPattern = (e as { keyPattern?: Record<string, unknown> }).keyPattern;
 					if (keyPattern && !('attemptNumber' in keyPattern)) {
-						throwBadRequestException(
-							'Student already has an outstanding attempt for this exam',
-						);
+						throwBadRequestException('Student already has an outstanding attempt for this exam');
 					}
 
 					if (retry === 4) throw e;
