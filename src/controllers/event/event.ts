@@ -604,6 +604,18 @@ router.patch(
 );
 //#endregion
 
+function matchesBannerKey(imageUrl: unknown, bannerName: string): boolean {
+	if (typeof imageUrl !== 'string') {
+		return false;
+	}
+
+	try {
+		return new URL(imageUrl).pathname === `/events/${bannerName}`;
+	} catch {
+		return false;
+	}
+}
+
 router.post(
 	'/bannerUploaded',
 	getUser,
@@ -628,7 +640,7 @@ router.post(
 			}
 
 			const derivedImageUrl = `${process.env['S3_ORIGIN_ENDPOINT']}/events/${bannerName}`;
-			if (imageUrl !== undefined && imageUrl !== derivedImageUrl) {
+			if (imageUrl !== undefined && !matchesBannerKey(imageUrl, bannerName)) {
 				throwBadRequestException('Invalid image URL');
 			}
 
@@ -1174,7 +1186,9 @@ router.patch(
 			}
 
 			const signupCids = new Set(eventData.signups.map((signup) => Number(signup.cid)));
-			const knownPositions = new Map(eventData.positions.map((position) => [position.pos, position]));
+			const knownPositions = new Map(
+				eventData.positions.map((position) => [position.pos, position]),
+			);
 
 			// Merge per `pos`: positions omitted from the payload keep their existing assignment.
 			const merged = new Map<string, IEventPositionData>();
