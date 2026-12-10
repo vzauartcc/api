@@ -31,8 +31,21 @@ function withoutNotes<T extends object>(rows: T[], user: IUser): T[] {
 	});
 }
 
+function requireMilestoneCode(value: unknown): string {
+	if (typeof value !== 'string' || value === '') {
+		throwBadRequestException('Invalid milestone');
+	}
+
+	return value;
+}
+
 const createValidation = [
-	body('certification').trim().notEmpty().withMessage('Milestone is required'),
+	body('certification')
+		.isString()
+		.withMessage('Milestone must be a string')
+		.trim()
+		.notEmpty()
+		.withMessage('Milestone is required'),
 	body('availability')
 		.isArray()
 		.withMessage('Availability is required')
@@ -104,7 +117,8 @@ router.post(
 				);
 			}
 
-			const certification = await TrainingMilestoneModel.findOne({ code: req.body.certification })
+			const code = requireMilestoneCode(req.body.certification);
+			const certification = await TrainingMilestoneModel.findOne({ code, isActive: true })
 				.lean()
 				.exec();
 
@@ -171,9 +185,8 @@ router.post(
 				throwBadRequestException('Instructor not found');
 			}
 
-			const certification = await TrainingMilestoneModel.findOne({
-				code: req.body.certification,
-			})
+			const code = requireMilestoneCode(req.body.certification);
+			const certification = await TrainingMilestoneModel.findOne({ code, isActive: true })
 				.lean()
 				.exec();
 			if (!certification) {
@@ -265,9 +278,8 @@ router.patch(
 				throwNotFoundException('Waitlist Entry Not Found');
 			}
 
-			const certification = await TrainingMilestoneModel.findOne({
-				code: req.body.certification,
-			})
+			const code = requireMilestoneCode(req.body.certification);
+			const certification = await TrainingMilestoneModel.findOne({ code, isActive: true })
 				.lean()
 				.exec();
 			if (!certification) {
@@ -282,7 +294,7 @@ router.patch(
 			const oldInstructor = waitlist.instructorCid.toString();
 
 			waitlist.instructorCid = req.body.instructor;
-			waitlist.certCode = req.body.certification;
+			waitlist.certCode = code;
 			waitlist.availability = req.body.availability;
 			waitlist.assignedDate =
 				+req.body.instructor === -1 ? null : waitlist.assignedDate || new Date();

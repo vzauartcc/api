@@ -53,6 +53,7 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 			!req.body.startTime ||
 			!req.body.endTime ||
 			!req.body.milestone ||
+			typeof req.body.milestone !== 'string' ||
 			typeof req.body.remarks !== 'string'
 		) {
 			throwBadRequestException('All fields are required');
@@ -93,11 +94,14 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 			throwNotFoundException('Student Not Found');
 		}
 
+		const milestoneCode = req.body.milestone as string;
+
 		const milestone = await TrainingRequestMilestoneModel.findOne({
-			code: req.body.milestone,
+			code: milestoneCode,
+			isActive: true,
 		})
 			.lean()
-			.cache('1 day', `milestone-${req.body.milestone}`)
+			.cache('1 day', `milestone-${milestoneCode}`)
 			.exec();
 
 		if (!milestone) {
@@ -122,7 +126,7 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 				studentCid: req.user.cid,
 				startTime: new Date(req.body.startTime),
 				endTime: new Date(req.body.endTime),
-				milestoneCode: req.body.milestone,
+				milestoneCode,
 				remarks: req.body.remarks,
 			});
 		} catch (err) {
