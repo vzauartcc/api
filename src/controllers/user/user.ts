@@ -10,6 +10,7 @@ import {
 	throwNotFoundException,
 	throwUnauthorizedException,
 } from '../../helpers/errors.js';
+import { sanitizeInput } from '../../helpers/html.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { parsePagination } from '../../helpers/validation.js';
 import {
@@ -495,7 +496,7 @@ router.patch('/profile', getUser, async (req: Request, res: Response, next: Next
 		await UserModel.findOneAndUpdate(
 			{ cid: req.user.cid },
 			{
-				bio,
+				bio: sanitizeInput(bio),
 			},
 		).exec();
 		await clearUserCache(req.user.cid);

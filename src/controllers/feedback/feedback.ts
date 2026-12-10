@@ -7,7 +7,7 @@ import {
 	throwNotFoundException,
 	throwTooManyRequestsException,
 } from '../../helpers/errors.js';
-import { sanitizeInput } from '../../helpers/html.js';
+import { sanitizeInput, stripTags } from '../../helpers/html.js';
 import { getUsersWithPrivacy } from '../../helpers/mongodb.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { parsePagination, requireObjectId } from '../../helpers/validation.js';
@@ -326,7 +326,7 @@ router.patch(
 					recipient: approved.controllerCid,
 					read: false,
 					title: 'New Feedback Received',
-					content: `You have received new feedback from ${approved.anonymous ? '<b>Anonymous</b>' : '<b>' + approved.name + '</b>'}.`,
+					content: `You have received new feedback from ${approved.anonymous ? '<b>Anonymous</b>' : '<b>' + stripTags(approved.name) + '</b>'}.`,
 					link: '/dash/feedback',
 				});
 

@@ -6,6 +6,7 @@ import {
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import { sanitizeTitle, stripTags } from '../../helpers/html.js';
 import { RETAKE_WINDOW_MS } from '../../helpers/exam.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isInstructorAssistant, isTrainingStaff } from '../../middleware/auth.js';
@@ -122,7 +123,7 @@ router.post(
 			}
 
 			const exam = await ExamModel.create({
-				title: req.body.title,
+				title: sanitizeTitle(req.body.title),
 				description: req.body.description,
 				certCode: req.body.certCode,
 				questions: req.body.questions,
@@ -168,7 +169,7 @@ router.patch(
 				throwNotFoundException('Exam Not Found');
 			}
 
-			exam.title = req.body.title;
+			exam.title = sanitizeTitle(req.body.title);
 			exam.description = req.body.description;
 			exam.certCode = req.body.certCode;
 			exam.questions = req.body.questions;
@@ -279,7 +280,7 @@ router.post(
 			await NotificationModel.create({
 				recipient: student.cid,
 				title: 'New Exam Assigned',
-				content: `You have been assigned the <b>${exam.title}</b> exam.`,
+				content: `You have been assigned the <b>${sanitizeTitle(exam.title)}</b> exam.`,
 				link: `/dash/training/exams`,
 			});
 
@@ -288,7 +289,7 @@ router.post(
 			await DossierModel.create({
 				by: req.user.cid,
 				affected: student.cid,
-				action: `%b assigned exam ${exam.title} to %a`,
+				action: `%b assigned exam ${stripTags(exam.title)} to %a`,
 				actionType: ACTION_TYPE.ASSIGN_EXAM,
 			});
 

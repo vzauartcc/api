@@ -8,6 +8,7 @@ import {
 	throwNotFoundException,
 	throwServiceUnavailableException,
 } from '../../helpers/errors.js';
+import { stripTags } from '../../helpers/html.js';
 import { sendMail } from '../../helpers/mailer.js';
 import { getUsersWithPrivacy } from '../../helpers/mongodb.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
@@ -1116,7 +1117,13 @@ router.delete(
 	isNotSelf(false),
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.body.reason) {
+			if (typeof req.body.reason !== 'string' || req.body.reason.length > 4000) {
+				throwBadRequestException('Invalid reason');
+			}
+
+			const reason = stripTags(req.body.reason);
+
+			if (!reason) {
 				throwBadRequestException('Invalid reason');
 			}
 
@@ -1140,14 +1147,14 @@ router.delete(
 				if (user.vis) {
 					await vatusaApi.delete(`/facility/ZAU/roster/manageVisitor/${req.params['cid']}`, {
 						data: {
-							reason: req.body.reason,
+							reason,
 							by: req.user.cid,
 						},
 					});
 				} else {
 					await vatusaApi.delete(`/facility/ZAU/roster/${req.params['cid']}`, {
 						data: {
-							reason: req.body.reason,
+							reason,
 							by: req.user.cid,
 						},
 					});
@@ -1160,7 +1167,7 @@ router.delete(
 				user.history.push({
 					start: user.joinDate,
 					end: new Date(),
-					reason: req.body.reason,
+					reason,
 				});
 			} else {
 				// Give VATUSA time to process to the roster removal
@@ -1178,7 +1185,7 @@ router.delete(
 			await DossierModel.create({
 				by: req.user.cid,
 				affected: req.params['cid'],
-				action: `%a was removed from the roster by %b, reason: ${req.body.reason}`,
+				action: `%a was removed from the roster by %b, reason: ${reason}`,
 				actionType: ACTION_TYPE.DELETE_USER,
 			});
 
