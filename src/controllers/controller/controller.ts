@@ -430,8 +430,8 @@ router.get(
 				])
 					.cache('5 minutes', `controller-hours-${cid}`)
 					.exec(),
-				ControllerHoursModel.countDocuments({ cid })
-					.cache('5 minutes', `controller-hours-count-${cid}`)
+				ControllerHoursModel.countDocuments({ cid, timeEnd: { $ne: null } })
+					.cache('5 minutes', `controller-hours-count-${cid}-v2`)
 					.exec(),
 			]);
 
@@ -507,9 +507,9 @@ router.get(
 				hours.total[type] += group.seconds;
 			}
 
-			hours.sessionAvg = Math.round(
-				Object.values(hours.total).reduce((acc, cv) => acc + cv) / hours.sessionCount,
-			);
+			const totalSeconds = Object.values(hours.total).reduce((acc, cv) => acc + cv, 0);
+			hours.sessionAvg =
+				hours.sessionCount > 0 ? Math.round(totalSeconds / hours.sessionCount) : 0;
 
 			return res.status(status.OK).json(hours);
 		} catch (e) {
@@ -783,6 +783,7 @@ router.patch(
 			if (req.body.vis === true) {
 				user.member = true;
 				user.homeFacility = req.body.homeFacility;
+				user.joinDate = user.joinDate ?? new Date();
 
 				const userOi = await checkOI(user);
 				if (!userOi) {

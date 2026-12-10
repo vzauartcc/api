@@ -366,8 +366,12 @@ router.get(
 				.populate({ path: 'certificationDate', select: 'code gainedDate' })
 				.populate({
 					path: 'absence',
-					match: { expirationDate: { $gte: endOfPeriod }, deleted: false },
-					select: 'expirationDate',
+					match: {
+						createdAt: { $lt: endOfPeriod },
+						expirationDate: { $gte: startofPeriod },
+						deleted: false,
+					},
+					select: 'expirationDate createdAt',
 				})
 				.lean({ virtuals: true })
 				.cache('10 minutes', `stats-activity-users-${period}-${year}`)
@@ -461,7 +465,7 @@ router.get(
 				const protectedStatus =
 					user.isStaff ||
 					[1202744].includes(user.cid) ||
-					user.absence.some((a) => new Date(a.expirationDate) > new Date());
+					user.absence.some((a) => new Date(a.expirationDate) > endOfPeriod);
 
 				userData[user.cid] = {
 					...user,
