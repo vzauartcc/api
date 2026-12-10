@@ -40,6 +40,7 @@ const createExamValidation = [
 		.withMessage('Question text is required')
 		.isLength({ max: 400 })
 		.withMessage('Question text should not exceed 400 characters'),
+	body('isActive').optional().isBoolean().toBoolean().withMessage('isActive must be a boolean'),
 	body('questions.*.isActive').isBoolean().toBoolean().withMessage('isActive must be a boolean'),
 	body('questions.*.options.*.text')
 		.notEmpty()
@@ -171,7 +172,7 @@ router.patch(
 			exam.description = req.body.description;
 			exam.certCode = req.body.certCode;
 			exam.questions = req.body.questions;
-			exam.isActive = req.body.isActive;
+			exam.isActive = req.body.isActive ?? exam.isActive;
 			exam.createdBy = req.user.cid;
 
 			const updated = await exam.save();
