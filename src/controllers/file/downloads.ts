@@ -132,7 +132,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 			author: user.cid,
 		});
 
-		await clearCachePrefix('downloads');
+		await clearCachePrefix('download');
 
 		await DossierModel.create({
 			by: user.cid,
