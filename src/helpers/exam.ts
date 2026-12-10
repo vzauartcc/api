@@ -10,3 +10,34 @@ export const sanitizeTimeSpent = (value: unknown): number => {
 
 export const isAttemptExpired = (createdAt: Date, now = Date.now()): boolean =>
 	now - createdAt.getTime() >= ATTEMPT_EXPIRY_MS;
+
+type SanitizableQuestion = Record<string, unknown> & {
+	options?: Array<Record<string, unknown>>;
+};
+
+type SanitizableAttempt = Record<string, unknown> & {
+	responses?: Array<Record<string, unknown>>;
+	questionOrder?: SanitizableQuestion[];
+};
+
+/**
+ * Removes the answer key (`isCorrect`) from a serialised exam attempt so it can
+ * be handed to a student without disclosing which options are correct.
+ */
+export const sanitizeAttemptForStudent = <T>(attempt: T): T => {
+	const source = attempt as SanitizableAttempt;
+
+	return {
+		...source,
+		responses: source.responses?.map(({ isCorrect: _isCorrect, ...rest }) => rest),
+		questionOrder: source.questionOrder?.map((question) => {
+			const options = question.options ?? [];
+
+			return {
+				...question,
+				options: options.map(({ isCorrect: _isCorrect, ...rest }) => rest),
+				multiCorrect: options.filter((option) => option['isCorrect'] === true).length > 1,
+			};
+		}),
+	} as T;
+};

@@ -3,7 +3,7 @@ import { body, validationResult } from 'express-validator';
 import { isValidObjectId } from 'mongoose';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
-import { isInstructorAssistant } from '../../middleware/auth.js';
+import { isInstructorAssistant, isTrainingStaff } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExamIndicator } from '../../models/ratingExam.js';
 import status from '../../types/status.js';
@@ -65,7 +65,7 @@ const createRatingExamValidation = [
 	body('indicators.*.isActive').isBoolean().toBoolean().withMessage('isActive must be a boolean'),
 ];
 
-router.get('/', getUser, async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/', getUser, isTrainingStaff, async (_req: Request, res: Response, next: NextFunction) => {
 	try {
 		const forms = await RatingExamModel.find({ deleted: { $ne: true } })
 			.populate('user', 'cid fname lname')
@@ -80,7 +80,7 @@ router.get('/', getUser, async (_req: Request, res: Response, next: NextFunction
 	}
 });
 
-router.get('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/:id', getUser, isTrainingStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const id = req.params['id'];
 		if (!id || id === 'undefined' || !isValidObjectId(id)) {

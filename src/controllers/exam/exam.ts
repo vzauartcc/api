@@ -87,12 +87,13 @@ router.get(
 	isTrainingStaff,
 	async (_req: Request, res: Response, next: NextFunction) => {
 		try {
-			// Fetch all exams, populate createdBy, and exclude questions
+			// Fetch all exams, populate user/certification; questions are excluded to keep the answer key private
 			const exams = await ExamModel.find({ deleted: false })
+				.select('-questions')
 				.populate('user', 'fname lname')
 				.populate('certification', 'name')
 				.lean({ virtuals: true })
-				.cache('10 minutes', 'exams')
+				.cache('10 minutes', 'exams-list')
 				.exec();
 
 			return res.status(status.OK).json(exams);
@@ -128,7 +129,7 @@ router.post(
 				isActive: true,
 			});
 
-			await clearCacheKey('exams');
+			await clearCacheKey('exams-list');
 
 			return res.status(status.CREATED).json({ examId: exam.id });
 		} catch (e) {
@@ -176,7 +177,7 @@ router.patch(
 			const updated = await exam.save();
 
 			await clearCachePrefix(`exam-${id}`);
-			await clearCacheKey('exams');
+			await clearCacheKey('exams-list');
 
 			return res.status(status.OK).json({ message: 'Exam updated successfully', exam: updated });
 		} catch (e) {

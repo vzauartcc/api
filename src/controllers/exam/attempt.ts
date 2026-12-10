@@ -5,7 +5,7 @@ import {
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
-import { isAttemptExpired, sanitizeTimeSpent } from '../../helpers/exam.js';
+import { isAttemptExpired, sanitizeAttemptForStudent, sanitizeTimeSpent } from '../../helpers/exam.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { parsePagination } from '../../helpers/validation.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
@@ -40,12 +40,7 @@ router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: N
 			.exec();
 
 		if (req.user.cid === Number(cid)) {
-			attempts.forEach((attempt) => {
-				(attempt.questionOrder as any) = attempt.questionOrder.map((q) => ({
-					...q,
-					options: q.options.map(({ isCorrect: _isCorrect, ...rest }) => rest),
-				}));
-			});
+			attempts.forEach((attempt) => Object.assign(attempt, sanitizeAttemptForStudent(attempt)));
 		}
 
 		return res.status(status.OK).json(attempts);
@@ -118,12 +113,7 @@ router.get('/:attemptId', getUser, async (req: Request, res: Response, next: Nex
 		}
 
 		if (req.user.cid === attempt.student) {
-			attempt.responses = attempt.responses.map(({ isCorrect: _isCorrect, ...rest }) => rest);
-			(attempt.questionOrder as any) = attempt.questionOrder.map((q) => ({
-				...q,
-				options: q.options.map(({ isCorrect: _isCorrect, ...rest }) => rest),
-				multiCorrect: q.options.filter((o) => o.isCorrect === true).length > 1,
-			}));
+			Object.assign(attempt, sanitizeAttemptForStudent(attempt));
 		}
 
 		return res.status(status.OK).json(attempt);
@@ -278,9 +268,9 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 			attempt.status = 'in_progress';
 		}
 
-		const updated = await attempt.save();
+		await attempt.save();
 
-		return res.status(status.OK).json(updated);
+		return res.status(status.OK).json({ message: 'Answer saved.' });
 	} catch (e) {
 		return next(e);
 	}
