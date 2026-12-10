@@ -5,7 +5,7 @@ import { clearCacheKey } from '../../helpers/redis.js';
 import zau from '../../helpers/zau.js';
 import { isManagement, isSeniorStaff, userOrInternalJwt } from '../../middleware/auth.js';
 import { jwtInternalAuth } from '../../middleware/internalAuth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ControllerHoursModel } from '../../models/controllerHours.js';
 import { DiscordConfigModel } from '../../models/discordConfig.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -256,6 +256,7 @@ router.put(
 	isSeniorStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { id } = req.params;
 			if (!id || Array.isArray(id) || id === 'undefined') {
 				throwBadRequestException('Invalid request');
@@ -299,7 +300,7 @@ router.put(
 			await clearCacheKey('discord-configs');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b updated Discord Configuration for server ${id}`,
 				actionType: ACTION_TYPE.UPDATE_DISCORD_CONFIG,
@@ -452,6 +453,7 @@ router.post(
 	isManagement,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { channelId, content } = req.body;
 			if (!channelId || !content) {
 				throwBadRequestException('Invalid request');
@@ -460,7 +462,7 @@ router.post(
 			await discord.sendMessage(channelId, { content });
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b sent a Discord Message to ${channelId}`,
 				actionType: ACTION_TYPE.SEND_DISCORD_MESSAGE,
@@ -469,7 +471,7 @@ router.post(
 			try {
 				// Post to the logs channel
 				await discord.sendMessage('1234367676240105493', {
-					content: `**${req.user.name}** sent a message in <#${channelId}> with the following content:\n\n${content.length > 1500 ? content.slice(0, 1500) + '...' : content}`,
+					content: `**${user.name}** sent a message in <#${channelId}> with the following content:\n\n${content.length > 1500 ? content.slice(0, 1500) + '...' : content}`,
 				});
 			} catch (_e) {
 				// Do nothing

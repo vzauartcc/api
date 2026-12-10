@@ -19,7 +19,7 @@ import {
 	requireObjectId,
 } from '../../helpers/validation.js';
 import { isStaff } from '../../middleware/auth.js';
-import getUser, { isUserValid } from '../../middleware/user.js';
+import getUser, { isUserValid, requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { DownloadModel } from '../../models/download.js';
 import status from '../../types/status.js';
@@ -76,10 +76,11 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
 
 router.post('/', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const name = requireName(req.body.name);
 		const category = requireCategory(req.body.category);
 
-		if (isRestrictedCategory(category) && !req.user.isTrainingStaff) {
+		if (isRestrictedCategory(category) && !user.isTrainingStaff) {
 			throwForbiddenException('You are not authorized to access this');
 		}
 
@@ -128,13 +129,13 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 			description: req.body.description,
 			fileName: fileName,
 			category,
-			author: req.user.cid,
+			author: user.cid,
 		});
 
 		await clearCachePrefix('downloads');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b created the file *${name}*.`,
 			actionType: ACTION_TYPE.CREATE_FILE,
@@ -148,6 +149,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 
 router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const id = requireObjectId(req.params['id']);
 
 		const download = await DownloadModel.findById(id).exec();
@@ -162,7 +164,7 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 
 		if (
 			(isRestrictedCategory(category) || isRestrictedCategory(download.category)) &&
-			!req.user.isTrainingStaff
+			!user.isTrainingStaff
 		) {
 			throwForbiddenException('You are not authorized to access this');
 		}
@@ -172,7 +174,7 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 				name,
 				description: req.body.description,
 				category,
-				author: req.user.cid,
+				author: user.cid,
 			}).exec();
 		} else {
 			const allowedTypes = [
@@ -220,14 +222,14 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 				description: req.body.description,
 				category,
 				fileName: fileName,
-				author: req.user.cid,
+				author: user.cid,
 			}).exec();
 		}
 
 		await clearCachePrefix('download');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b updated the file *${name}*.`,
 			actionType: ACTION_TYPE.UPDATE_FILE,
@@ -241,6 +243,7 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 
 router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const id = requireObjectId(req.params['id']);
 
 		const download = await DownloadModel.findById(id).lean().exec();
@@ -257,7 +260,7 @@ router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next
 		await clearCachePrefix('download');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b deleted the file *${download.name}*.`,
 			actionType: ACTION_TYPE.DELETE_FILE,

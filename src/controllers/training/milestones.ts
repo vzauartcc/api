@@ -7,7 +7,7 @@ import {
 } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { isSeniorStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { milestoneTypes, TrainingRequestMilestoneModel } from '../../models/trainingMilestone.js';
 import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
@@ -63,11 +63,12 @@ async function createMilestone(body: any) {
 
 router.get('/', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const user = await UserModel.findOne({ cid: req.user.cid })
+		const authUser = requireUser(req);
+		const user = await UserModel.findOne({ cid: authUser.cid })
 			.select('trainingMilestones rating')
 			.populate('trainingMilestones', 'code name rating')
 			.lean()
-			.cache('10 minutes', `milestone-users-${req.user.cid}`)
+			.cache('10 minutes', `milestone-users-${authUser.cid}`)
 			.exec();
 
 		const milestones = await TrainingRequestMilestoneModel.find()

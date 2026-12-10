@@ -8,7 +8,7 @@ import {
 } from '../../helpers/errors.js';
 import { consumeOAuthState, issueOAuthState } from '../../helpers/oauth.js';
 import zau from '../../helpers/zau.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
@@ -21,8 +21,9 @@ router.use('/bot', discordBotRouter);
 
 router.get('/user', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const linked = await UserModel.exists({
-			cid: req.user.cid,
+			cid: user.cid,
 			'discordInfo.clientId': { $ne: null },
 		}).exec();
 
@@ -34,7 +35,8 @@ router.get('/user', getUser, async (req: Request, res: Response, next: NextFunct
 
 router.get('/state', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const issued = await issueOAuthState(req.app.redis, { flow: 'discord', cid: req.user.cid });
+		const user = requireUser(req);
+		const issued = await issueOAuthState(req.app.redis, { flow: 'discord', cid: user.cid });
 
 		return res.status(status.OK).json(issued);
 	} catch (e) {
@@ -44,6 +46,7 @@ router.get('/state', getUser, async (req: Request, res: Response, next: NextFunc
 
 router.post('/info', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const authUser = requireUser(req);
 		if (
 			!process.env['DISCORD_CLIENT_ID'] ||
 			!process.env['DISCORD_CLIENT_SECRET'] ||
@@ -63,11 +66,11 @@ router.post('/info', getUser, async (req: Request, res: Response, next: NextFunc
 			throwBadRequestException('Discord link expired or invalid. Please try again.');
 		}
 
-		if (oauthState.cid !== req.user.cid) {
+		if (oauthState.cid !== authUser.cid) {
 			throwForbiddenException('Discord link does not match this user.');
 		}
 
-		const user = await UserModel.findOne({ cid: req.user.cid }).exec();
+		const user = await UserModel.findOne({ cid: authUser.cid }).exec();
 
 		if (!user) {
 			throwUnauthorizedException('User Not Found');
@@ -128,18 +131,19 @@ router.post('/info', getUser, async (req: Request, res: Response, next: NextFunc
 
 router.delete('/user', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		if (zau.isProd) {
 			await req.app.redis.lpush(
 				'dbot:remove_discord_user',
-				JSON.stringify({ discord: req.user.discord, token: '' }),
+				JSON.stringify({ discord: user.discord, token: '' }),
 			);
 		}
 
-		await UserModel.updateOne({ cid: req.user.cid }, { $unset: { discord: '', discordInfo: '' } });
-		clearUserCache(req.user.cid);
+		await UserModel.updateOne({ cid: user.cid }, { $unset: { discord: '', discordInfo: '' } });
+		clearUserCache(user.cid);
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b disconnected their Discord.`,
 			actionType: ACTION_TYPE.DISCONNECT_DISCORD,

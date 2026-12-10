@@ -10,7 +10,7 @@ import { parseDate, requireCid, requireObjectId } from '../../helpers/validation
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau, { ZAU_FACILITIES } from '../../helpers/zau.js';
 import { isInstructor, isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { NotificationModel } from '../../models/notification.js';
 import { SoloEndorsementModel } from '../../models/soloEndorsement.js';
@@ -78,6 +78,7 @@ router.post(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.body.student || !req.body.position || !req.body.expirationDate) {
 				throwBadRequestException('All fields are required');
 			}
@@ -126,7 +127,7 @@ router.post(
 
 			const solo = await SoloEndorsementModel.create({
 				studentCid: student.cid,
-				instructorCid: req.user.cid,
+				instructorCid: user.cid,
 				position: req.body.position,
 				vatusaId: 0,
 				expires: endDate,
@@ -138,13 +139,13 @@ router.post(
 				recipient: solo.studentCid,
 				read: false,
 				title: 'Solo Endorsement Issued',
-				content: `You have been issued a solo endorsement for <b>${solo.position}</b> by <b>${req.user.name}</b>. It will expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
+				content: `You have been issued a solo endorsement for <b>${solo.position}</b> by <b>${user.name}</b>. It will expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 			});
 
 			clearCachePrefix(`notifications-${solo.studentCid}`);
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: solo.studentCid,
 				action: `%b issued a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 				actionType: ACTION_TYPE.CREATE_SOLO_ENDORSEMENT,
@@ -163,6 +164,7 @@ router.patch(
 	isInstructor,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['id'] || req.params['id'] === 'undefined') {
 				throwBadRequestException('Invalid ID');
 			}
@@ -259,7 +261,7 @@ router.patch(
 			clearCachePrefix(`notifications-${solo.studentCid}`);
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: solo.studentCid,
 				action: `%b extended a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 				actionType: ACTION_TYPE.EXTEND_SOLO_ENDORSEMENT,
@@ -278,6 +280,7 @@ router.delete(
 	isInstructor,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 
 			const solo = await SoloEndorsementModel.findOne({
@@ -310,7 +313,7 @@ router.delete(
 			await clearCachePrefix('solo');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: solo.studentCid,
 				action: `%b deleted a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 				actionType: ACTION_TYPE.DELETE_SOLO_ENDORSEMENT,

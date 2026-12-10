@@ -23,7 +23,7 @@ import {
 import { parsePagination, requireCid } from '../../helpers/validation.js';
 import zau from '../../helpers/zau.js';
 import { isEventsTeam } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import EventModel from '../../models/event.js';
 import type { IEventPosition, IEventPositionData } from '../../models/eventPosition.js';
@@ -228,6 +228,7 @@ router.get('/:slug/positions', async (req: Request, res: Response, next: NextFun
 
 router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 			throwBadRequestException('Invalid event slug');
 		}
@@ -244,7 +245,7 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 			throwBadRequestException(`You may only request up to ${EVENT_REQUEST_MAX} positions`);
 		}
 
-		if (req.user.member === false) {
+		if (user.member === false) {
 			throwForbiddenException('You must be a ZAU member to request positions for an event.');
 		}
 
@@ -263,12 +264,12 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 				deleted: false,
 				open: true,
 				eventEnd: { $gt: new Date() },
-				'signups.cid': { $ne: req.user.cid },
+				'signups.cid': { $ne: user.cid },
 			},
 			{
 				$push: {
 					signups: {
-						cid: req.user.cid,
+						cid: user.cid,
 						requests: req.body.requests,
 					},
 				},
@@ -305,7 +306,7 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 		await clearCacheKey(`event-positions-${req.params['slug']}`);
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b signed up for the event *${event.name}*.`,
 			actionType: ACTION_TYPE.CREATE_EVENT_SIGNUP,
@@ -319,11 +320,12 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 
 router.delete('/:slug/signup', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 			throwBadRequestException('Invalid event slug');
 		}
 
-		const cid = Number(req.user.cid);
+		const cid = Number(user.cid);
 
 		const event = await EventModel.findOneAndUpdate(
 			{
@@ -361,7 +363,7 @@ router.delete('/:slug/signup', getUser, async (req: Request, res: Response, next
 		await clearCacheKey(`event-positions-${req.params['slug']}`);
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b deleted their signup for the event *${event.name}*.`,
 			actionType: ACTION_TYPE.DELETE_EVENT_SIGNUP,
@@ -379,6 +381,7 @@ router.delete(
 	isEventsTeam,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid event slug');
 			}
@@ -411,7 +414,7 @@ router.delete(
 			await clearCacheKey(`event-positions-${req.params['slug']}`);
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: cid,
 				action: `%b manually deleted the event signup for %a for the event *${signup.name}*.`,
 				actionType: ACTION_TYPE.MANUAL_DELETE_EVENT_SIGNUP,
@@ -430,6 +433,7 @@ router.patch(
 	isEventsTeam,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const authUser = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid event slug');
 			}
@@ -477,7 +481,7 @@ router.patch(
 			await clearCacheKey(`event-positions-${req.params['slug']}`);
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: authUser.cid,
 				affected: cid,
 				action: `%b manually signed up %a for the event *${event.name}*.`,
 				actionType: ACTION_TYPE.MANUAL_EVENT_SIGNUP,
@@ -496,6 +500,7 @@ router.patch(
 	isEventsTeam,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid event slug');
 			}
@@ -577,14 +582,14 @@ router.patch(
 
 			if (takenBy) {
 				await DossierModel.create({
-					by: req.user.cid,
+					by: user.cid,
 					affected: takenBy,
 					action: `%b assigned %a to *${assignedPosition.pos}* for *${eventData.name}*.`,
 					actionType: ACTION_TYPE.ASSIGN_EVENT_POSITION,
 				});
 			} else {
 				await DossierModel.create({
-					by: req.user.cid,
+					by: user.cid,
 					affected: -1,
 					action: `%b unassigned *${assignedPosition.pos}* for *${eventData.name}*.`,
 					actionType: ACTION_TYPE.UNASSIGN_EVENT_POSITION,
@@ -817,6 +822,7 @@ router.post(
 
 router.post('/', getUser, isEventsTeam, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		if (!req.body) {
 			throwBadRequestException('Body required');
 		}
@@ -881,7 +887,7 @@ router.post('/', getUser, isEventsTeam, async (req: Request, res: Response, next
 			bannerUrl: fileName,
 			eventStart: start,
 			eventEnd: end,
-			createdBy: req.user.cid,
+			createdBy: user.cid,
 			open: true,
 			submitted: false,
 			requiresEventEndorsement: req.body.requiresEventEndorsement,
@@ -891,7 +897,7 @@ router.post('/', getUser, isEventsTeam, async (req: Request, res: Response, next
 		await clearCachePrefix('event');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b created the event *${name}*.`,
 			actionType: ACTION_TYPE.CREATE_EVENT,
@@ -909,6 +915,7 @@ router.put(
 	isEventsTeam,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid event slug');
 			}
@@ -1072,7 +1079,7 @@ router.put(
 			await clearCachePrefix('event');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b updated the event *${eventData.name}*.`,
 				actionType: ACTION_TYPE.UPDATE_EVENT,
@@ -1093,6 +1100,7 @@ router.delete(
 	isEventsTeam,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid event slug');
 			}
@@ -1124,7 +1132,7 @@ router.delete(
 			await clearCachePrefix('event');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b deleted the event *${deleteEvent.name}*.`,
 				actionType: ACTION_TYPE.DELETE_EVENT,
@@ -1143,6 +1151,7 @@ router.patch(
 	isEventsTeam,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid event slug');
 			}
@@ -1238,7 +1247,7 @@ router.patch(
 			await clearCacheKey(`event-positions-${eventData.url}`);
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b notified controllers of positions for the event *${eventData.name}*.`,
 				actionType: ACTION_TYPE.NOTIFY_EVENT,

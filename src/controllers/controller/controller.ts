@@ -23,7 +23,7 @@ import {
 	userOrInternal,
 } from '../../middleware/auth.js';
 import internalAuth from '../../middleware/internalAuth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { CertificationModel } from '../../models/certification.js';
 import { ControllerHoursModel } from '../../models/controllerHours.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -50,7 +50,8 @@ router.use('/visit', visitRouter);
 
 router.get('/', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const allUsers = await getUsersWithPrivacy(req.user, { member: true });
+		const authUser = requireUser(req);
+		const allUsers = await getUsersWithPrivacy(authUser, { member: true });
 
 		const home = allUsers
 			.filter((user) => user.vis === false)
@@ -299,7 +300,7 @@ router.get('/:cid', userOrInternal, async (req: Request, res: Response, next: Ne
 				},
 			);
 		} else {
-			user = await getUsersWithPrivacy(req.user, {
+			user = await getUsersWithPrivacy(requireUser(req), {
 				cid: Number(req.params['cid']),
 			});
 		}
@@ -921,6 +922,7 @@ router.put(
 	isNotSelf(),
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const authUser = requireUser(req);
 			if (!req.body) {
 				throwBadRequestException('Invalid form data');
 			}
@@ -1013,7 +1015,7 @@ router.put(
 			if (roles !== undefined) {
 				const allRoles = await getRoles();
 				const nextRoles = sanitizeRoleCodes(roles, allRoles);
-				const assignable = await assignableRoleCodes(req.user, allRoles);
+				const assignable = await assignableRoleCodes(authUser, allRoles);
 
 				const added = nextRoles.filter((code) => !oldRoles.includes(code));
 				const removed = oldRoles.filter((code) => !nextRoles.includes(code));
@@ -1047,7 +1049,7 @@ router.put(
 			}
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: authUser.cid,
 				affected: req.params['cid'],
 				action: `%a was updated by %b.${changes.length ? ` ${changes.join('; ')}.` : ''}`,
 				actionType: ACTION_TYPE.UPDATE_USER,
@@ -1118,6 +1120,7 @@ router.delete(
 	isNotSelf(false),
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const authUser = requireUser(req);
 			if (typeof req.body.reason !== 'string' || req.body.reason.length > 4000) {
 				throwBadRequestException('Invalid reason');
 			}
@@ -1149,14 +1152,14 @@ router.delete(
 					await vatusaApi.delete(`/facility/ZAU/roster/manageVisitor/${req.params['cid']}`, {
 						data: {
 							reason,
-							by: req.user.cid,
+							by: authUser.cid,
 						},
 					});
 				} else {
 					await vatusaApi.delete(`/facility/ZAU/roster/${req.params['cid']}`, {
 						data: {
 							reason,
-							by: req.user.cid,
+							by: authUser.cid,
 						},
 					});
 				}
@@ -1184,7 +1187,7 @@ router.delete(
 			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: authUser.cid,
 				affected: req.params['cid'],
 				action: `%a was removed from the roster by %b, reason: ${reason}`,
 				actionType: ACTION_TYPE.DELETE_USER,

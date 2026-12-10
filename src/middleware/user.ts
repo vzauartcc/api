@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/node';
 import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
+import { throwUnauthorizedException } from '../helpers/errors.js';
 import zau from '../helpers/zau.js';
 import type { IUser } from '../models/user.js';
 import { UserModel } from '../models/user.js';
@@ -32,12 +33,17 @@ export default async function (req: Request, res: Response, next: NextFunction) 
 	}
 
 	setupSentry(req);
-
-	if (!req.user) {
-		return res.status(status.FORBIDDEN).json();
-	}
+	requireUser(req);
 
 	return next();
+}
+
+export function requireUser(req: Request): IUser {
+	if (!req.user) {
+		throwUnauthorizedException();
+	}
+
+	return req.user;
 }
 
 function setupSentry(req: Request) {

@@ -9,7 +9,7 @@ import {
 } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { isMember, isSeniorStaff, isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { TrainingRequestMilestoneModel as TrainingMilestoneModel } from '../../models/trainingMilestone.js';
 import { TrainingWaitlistModel } from '../../models/trainingWaitlist.js';
@@ -76,6 +76,7 @@ const createManualValidation = [
 
 router.get('/', getUser, isMember, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const authUser = requireUser(req);
 		const waitlist = await TrainingWaitlistModel.find({})
 			.sort({ createdAt: 'asc' })
 			.populate([
@@ -94,7 +95,7 @@ router.get('/', getUser, isMember, async (req: Request, res: Response, next: Nex
 			.cache('10 minutes', 'waitlist')
 			.exec();
 
-		return res.status(status.OK).json(withoutNotes(waitlist, req.user));
+		return res.status(status.OK).json(withoutNotes(waitlist, authUser));
 	} catch (e) {
 		return next(e);
 	}
@@ -107,6 +108,7 @@ router.post(
 	createValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -128,7 +130,7 @@ router.post(
 
 			try {
 				await TrainingWaitlistModel.create({
-					studentCid: req.user.cid,
+					studentCid: user.cid,
 					instructorCid: -1,
 					certCode: certification.code,
 					availability: req.body.availability,
@@ -144,7 +146,7 @@ router.post(
 
 			await DossierModel.create({
 				affected: -1,
-				by: req.user.cid,
+				by: user.cid,
 				action: '%b joined the training waitlist.',
 				actionType: ACTION_TYPE.CREATE_WAITLIST_SIGNUP,
 			});
@@ -165,6 +167,7 @@ router.post(
 	createManualValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -212,7 +215,7 @@ router.post(
 
 			await DossierModel.create({
 				affected: student.cid,
-				by: req.user.cid,
+				by: user.cid,
 				action: '%a was added to the training waitlist by %b',
 				actionType: ACTION_TYPE.MANUAL_WAITLIST_SIGNUP,
 			});
@@ -250,6 +253,7 @@ router.patch(
 	createPatchValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (
 				!req.params['id'] ||
 				req.params['id'] === 'undefined' ||
@@ -304,7 +308,7 @@ router.patch(
 
 			await DossierModel.create({
 				affected: waitlist.studentCid,
-				by: req.user.cid,
+				by: user.cid,
 				action: 'Training waitlist signup for %a was updated by %b.',
 				actionType: ACTION_TYPE.EDIT_WAITLIST_SIGNUP,
 			});
@@ -357,6 +361,7 @@ router.delete(
 	isSeniorStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!isValidObjectId(req.params['id'])) {
 				throwBadRequestException('Invalid ID');
 			}
@@ -369,7 +374,7 @@ router.delete(
 
 			await DossierModel.create({
 				affected: waitlist.studentCid,
-				by: req.user.cid,
+				by: user.cid,
 				action: '%b deleted training waitlist signup for %a.',
 				actionType: ACTION_TYPE.DELETE_WAITLIST_SIGNUP,
 			});
@@ -418,6 +423,7 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const authUser = requireUser(req);
 			if (
 				!req.params['cid'] ||
 				req.params['cid'] === 'undefined' ||
@@ -435,7 +441,7 @@ router.get(
 				.cache('10 minutes', `waitlist-instructor-${req.params['cid']}`)
 				.exec();
 
-			return res.status(status.OK).json(withoutNotes(waitlist, req.user));
+			return res.status(status.OK).json(withoutNotes(waitlist, authUser));
 		} catch (e) {
 			return next(e);
 		}

@@ -10,7 +10,7 @@ import { sanitizeTitle, stripTags } from '../../helpers/html.js';
 import { RETAKE_WINDOW_MS } from '../../helpers/exam.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isInstructorAssistant, isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { ExamModel } from '../../models/exam.js';
 import { ExamAttemptModel } from '../../models/examAttempt.js';
@@ -112,6 +112,7 @@ router.post(
 	createExamValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -127,7 +128,7 @@ router.post(
 				description: req.body.description,
 				certCode: req.body.certCode,
 				questions: req.body.questions,
-				createdBy: req.user.cid,
+				createdBy: user.cid,
 				isActive: true,
 			});
 
@@ -147,6 +148,7 @@ router.patch(
 	createExamValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { id } = req.params;
 
 			if (!isValidObjectId(id)) {
@@ -174,7 +176,7 @@ router.patch(
 			exam.certCode = req.body.certCode;
 			exam.questions = req.body.questions;
 			exam.isActive = req.body.isActive ?? exam.isActive;
-			exam.createdBy = req.user.cid;
+			exam.createdBy = user.cid;
 
 			const updated = await exam.save();
 
@@ -194,6 +196,7 @@ router.post(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { id } = req.params;
 
 			if (!isValidObjectId(id)) {
@@ -205,7 +208,7 @@ router.post(
 				throwBadRequestException('Invalid Student CID.');
 			}
 
-			if (req.user.cid === cid && !req.user.isSeniorStaff) {
+			if (user.cid === cid && !user.isSeniorStaff) {
 				throwForbiddenException('Cannot assign exam to self.');
 			}
 
@@ -295,7 +298,7 @@ router.post(
 			clearCachePrefix(`notifications-${student.cid}`);
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: student.cid,
 				action: `%b assigned exam ${stripTags(exam.title)} to %a`,
 				actionType: ACTION_TYPE.ASSIGN_EXAM,

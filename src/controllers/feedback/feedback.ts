@@ -12,7 +12,7 @@ import { getUsersWithPrivacy } from '../../helpers/mongodb.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { parsePagination, requireObjectId } from '../../helpers/validation.js';
 import { isSeniorStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { FeedbackModel } from '../../models/feedback.js';
 import { NotificationModel } from '../../models/notification.js';
@@ -95,18 +95,19 @@ router.get('/', getUser, isSeniorStaff, async (req: Request, res: Response, next
 
 router.get('/own', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 
 		const amount = await FeedbackModel.countDocuments({
 			approved: true,
-			controllerCid: req.user.cid,
+			controllerCid: user.cid,
 		})
-			.cache('10 minutes', `feedback-user-${req.user.cid}-count`)
+			.cache('10 minutes', `feedback-user-${user.cid}-count`)
 			.exec();
 		const feedback = await FeedbackModel.aggregate([
 			{
 				$match: {
-					controllerCid: req.user.cid,
+					controllerCid: user.cid,
 					approved: true,
 				},
 			},
@@ -125,7 +126,7 @@ router.get('/own', getUser, async (req: Request, res: Response, next: NextFuncti
 			{ $skip: limit * (page - 1) },
 			{ $limit: limit },
 		])
-			.cache('10 minutes', `feedback-${req.user.cid}-${page}-${limit}`)
+			.cache('10 minutes', `feedback-${user.cid}-${page}-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({ feedback, amount });
@@ -141,6 +142,7 @@ router.post(
 	async (req: Request, res: Response, next: NextFunction) => {
 		// Submit feedback
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -165,7 +167,7 @@ router.post(
 				anon?: boolean;
 			};
 
-			if (controllerCid === req.user.cid) {
+			if (controllerCid === user.cid) {
 				throwForbiddenException('You cannot submit feedback about yourself');
 			}
 
@@ -185,7 +187,7 @@ router.post(
 			}
 
 			const recent = await FeedbackModel.countDocuments({
-				submitter: req.user.cid,
+				submitter: user.cid,
 				createdAt: { $gte: new Date(Date.now() - FEEDBACK_RATE_WINDOW_MS) },
 			});
 
@@ -196,9 +198,9 @@ router.post(
 			}
 
 			await FeedbackModel.create({
-				name: req.user.name,
-				email: req.user.email,
-				submitter: req.user.cid,
+				name: user.name,
+				email: user.email,
+				submitter: user.cid,
 				controllerCid,
 				rating,
 				position,
@@ -212,7 +214,7 @@ router.post(
 			await clearCachePrefix('stats');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: controllerCid,
 				action: `%b submitted feedback about %a.`,
 				actionType: ACTION_TYPE.SUBMIT_FEEDBACK,
@@ -228,7 +230,8 @@ router.post(
 router.get('/controllers', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	// Controller list on feedback page, and used in various other places to only return a trimmed list of controllers
 	try {
-		const allUsers = await getUsersWithPrivacy(req.user, {
+		const authUser = requireUser(req);
+		const allUsers = await getUsersWithPrivacy(authUser, {
 			deleted: false,
 			$or: [{ member: true }, { roleCodes: 'ace' }],
 		});
@@ -284,13 +287,14 @@ router.patch(
 	async (req: Request, res: Response, next: NextFunction) => {
 		// Approve feedback
 		try {
+			const user = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 
 			const approved = await FeedbackModel.findOneAndUpdate(
 				{ _id: id, approved: false, deleted: { $ne: true } },
 				{
 					approved: true,
-					reviewerCid: req.user.cid,
+					reviewerCid: user.cid,
 				},
 				{ new: true },
 			).exec();
@@ -323,7 +327,7 @@ router.patch(
 			}
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: approved.controllerCid,
 				action: `%b approved feedback for %a.`,
 				actionType: ACTION_TYPE.APPROVE_FEEDBACK,
@@ -343,6 +347,7 @@ router.patch(
 	async (req: Request, res: Response, next: NextFunction) => {
 		// Reject feedback
 		try {
+			const user = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 
 			const feedback = await FeedbackModel.findOne({
@@ -361,7 +366,7 @@ router.patch(
 				throwNotFoundException('Feedback Entry Not Found');
 			}
 
-			feedback.reviewerCid = req.user.cid;
+			feedback.reviewerCid = user.cid;
 
 			await feedback.save();
 
@@ -371,7 +376,7 @@ router.patch(
 			await clearCachePrefix('stats');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: feedback.controllerCid,
 				action: `%b rejected feedback for %a.`,
 				actionType: ACTION_TYPE.REJECT_FEEDBACK,

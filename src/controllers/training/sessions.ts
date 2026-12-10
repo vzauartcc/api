@@ -18,7 +18,7 @@ import { parsePagination, requireCid, requireObjectId } from '../../helpers/vali
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { NotificationModel } from '../../models/notification.js';
 import { TrainingRequestMilestoneModel } from '../../models/trainingMilestone.js';
 import { TrainingSessionModel } from '../../models/trainingSession.js';
@@ -186,17 +186,18 @@ router.get(
 
 router.get('/past', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 
 		const amount = await TrainingSessionModel.countDocuments({
-			studentCid: req.user.cid,
+			studentCid: user.cid,
 			deleted: false,
 			submitted: true,
 		})
-			.cache('10 minutes', `sessions-past-sessions-${req.user.cid}-count`)
+			.cache('10 minutes', `sessions-past-sessions-${user.cid}-count`)
 			.exec();
 		const sessions = await TrainingSessionModel.find({
-			studentCid: req.user.cid,
+			studentCid: user.cid,
 			deleted: false,
 			submitted: true,
 		})
@@ -209,7 +210,7 @@ router.get('/past', getUser, async (req: Request, res: Response, next: NextFunct
 			.populate('student', 'fname lname')
 			.populate('milestone', 'name code')
 			.lean()
-			.cache('10 minutes', `sessions-past-session-${req.user.cid}-page-${page}-limit-${limit}`)
+			.cache('10 minutes', `sessions-past-session-${user.cid}-page-${page}-limit-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({ count: amount, sessions });
@@ -280,15 +281,16 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const sessions = await TrainingSessionModel.find({
-				instructorCid: req.user.cid,
+				instructorCid: user.cid,
 				submitted: false,
 				deleted: { $ne: true },
 			})
 				.populate('student', 'fname lname cid vis')
 				.populate('milestone', 'name code')
 				.lean()
-				.cache('10 minutes', `sessions-instructor-${req.user.cid}`)
+				.cache('10 minutes', `sessions-instructor-${user.cid}`)
 				.exec();
 
 			return res.status(status.OK).json(sessions);
@@ -300,6 +302,7 @@ router.get(
 
 router.get('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const id = requireObjectId(req.params['id']);
 
 		const session = await TrainingSessionModel.findById(id)
@@ -314,9 +317,9 @@ router.get('/:id', getUser, async (req: Request, res: Response, next: NextFuncti
 			throwNotFoundException('Training Session Not Found');
 		}
 
-		const isStaff = req.user.isTrainingStaff;
-		const isOwner = session.studentCid === req.user.cid;
-		const isInstructor = session.instructorCid === req.user.cid;
+		const isStaff = user.isTrainingStaff;
+		const isOwner = session.studentCid === user.cid;
+		const isInstructor = session.instructorCid === user.cid;
 
 		if (!isStaff && !isOwner && !isInstructor) {
 			throwNotFoundException('Training Session Not Found');
@@ -342,6 +345,7 @@ router.patch(
 	updateSessionValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
@@ -354,7 +358,7 @@ router.patch(
 				throwNotFoundException('Training Session Not Found');
 			}
 
-			if (session.instructorCid !== req.user.cid && !req.user.isSeniorStaff) {
+			if (session.instructorCid !== user.cid && !user.isSeniorStaff) {
 				throwForbiddenException('Not Your Training Session');
 			}
 
@@ -402,6 +406,7 @@ router.patch(
 	updateSubmitValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
@@ -414,7 +419,7 @@ router.patch(
 				throwNotFoundException('Training Session Not Found');
 			}
 
-			if (session.instructorCid !== req.user.cid && !req.user.isSeniorStaff) {
+			if (session.instructorCid !== user.cid && !user.isSeniorStaff) {
 				throwForbiddenException('Not Your Training Session');
 			}
 
@@ -529,6 +534,7 @@ router.delete(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 
 			const session = await TrainingSessionModel.findById(id).exec();
@@ -537,7 +543,7 @@ router.delete(
 				throwNotFoundException('Training Session Not Found');
 			}
 
-			if (session.instructorCid !== req.user.cid && !req.user.isSeniorStaff) {
+			if (session.instructorCid !== user.cid && !user.isSeniorStaff) {
 				throwForbiddenException('Not Your Training Session');
 			}
 
@@ -565,6 +571,7 @@ router.post(
 	createSessionValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
@@ -577,7 +584,7 @@ router.post(
 
 			const session = await TrainingSessionModel.create({
 				studentCid: body.student,
-				instructorCid: req.user.cid,
+				instructorCid: user.cid,
 				milestoneCode: body.milestone,
 				position: body.position,
 				startTime: start,
@@ -608,6 +615,7 @@ router.post(
 	createSessionValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
@@ -622,7 +630,7 @@ router.post(
 
 			if (!zau.isDev) {
 				const vatusaRes = await vatusaApi.post(`/user/${body.student}/training/record`, {
-					instructor_id: req.user.cid,
+					instructor_id: user.cid,
 					session_date: DateTime.fromJSDate(start).toFormat('y-MM-dd HH:mm'),
 					position: body.position,
 					duration: duration,
@@ -642,7 +650,7 @@ router.post(
 
 			const doc = await TrainingSessionModel.create({
 				studentCid: body.student,
-				instructorCid: req.user.cid,
+				instructorCid: user.cid,
 				milestoneCode: body.milestone,
 				position: body.position,
 				startTime: start,
@@ -665,7 +673,7 @@ router.post(
 				recipient: doc.studentCid,
 				read: false,
 				title: 'Training Notes Submitted',
-				content: `The training notes from your session with <b>${req.user.name}</b> have been submitted.`,
+				content: `The training notes from your session with <b>${user.name}</b> have been submitted.`,
 				link: `/dash/training/session/${doc._id}`,
 			});
 

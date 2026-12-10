@@ -9,7 +9,7 @@ import {
 import { clearCacheKey } from '../../helpers/redis.js';
 import { parsePagination, requireCid } from '../../helpers/validation.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExam } from '../../models/ratingExam.js';
 import {
 	RatingExamAttemptModel,
@@ -144,10 +144,11 @@ router.get(
 
 router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const cid = requireCid(req.params['cid']);
 
-		if (cid !== req.user.cid) {
-			if (!req.user.isInstructor) {
+		if (cid !== user.cid) {
+			if (!user.isInstructor) {
 				throwForbiddenException("You are not authorized to view this user's exam attempts.");
 			}
 		}
@@ -175,6 +176,7 @@ router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: N
 
 router.get('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		if (!req.params['id'] || !isValidObjectId(req.params['id'])) {
 			throwBadRequestException('invalid id');
 		}
@@ -199,7 +201,7 @@ router.get('/:id', getUser, async (req: Request, res: Response, next: NextFuncti
 			throwNotFoundException('Attempt not found');
 		}
 
-		if (req.user.cid !== attempt.studentCid && !req.user.isTrainingStaff) {
+		if (user.cid !== attempt.studentCid && !user.isTrainingStaff) {
 			throwForbiddenException('You are not authorized to view this attempt');
 		}
 
@@ -230,6 +232,7 @@ router.post(
 	createAttemptValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -242,7 +245,7 @@ router.post(
 
 			const body: IRatingAttemptBody = req.body as IRatingAttemptBody;
 
-			if (body.studentCid === req.user.cid) {
+			if (body.studentCid === user.cid) {
 				throwForbiddenException('You cannot submit a practical exam for yourself');
 			}
 
@@ -282,7 +285,7 @@ router.post(
 			const form = await RatingExamAttemptModel.create({
 				...data,
 				studentCid: student.cid,
-				instructorCid: req.user.cid,
+				instructorCid: user.cid,
 				notes: body.notes || '',
 				theoryNotes: body.theoryNotes || '',
 				practicalNotes: body.practicalNotes || '',
@@ -307,6 +310,7 @@ router.patch(
 	createAttemptValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -336,7 +340,7 @@ router.patch(
 				throwNotFoundException('Attempt not found');
 			}
 
-			if (attempt.studentCid === req.user.cid) {
+			if (attempt.studentCid === user.cid) {
 				throwForbiddenException('You cannot edit your own practical exam');
 			}
 

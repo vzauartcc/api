@@ -1,7 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { Redis } from 'ioredis';
 import { throwBadRequestException, throwForbiddenException } from '../../helpers/errors.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import status from '../../types/status.js';
 import {
 	EON_Border,
@@ -1007,7 +1007,8 @@ router.get('/active', async (req: Request, res: Response, next: NextFunction) =>
 
 router.put('/ownership', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.user.isStaff && req.user.rating < 5) {
+		const user = requireUser(req);
+		if (!user.isStaff && user.rating < 5) {
 			throwForbiddenException();
 		}
 
@@ -1026,7 +1027,8 @@ router.put('/ownership', getUser, async (req: Request, res: Response, next: Next
 
 router.delete('/ownership', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.user.isStaff && req.user.rating < 5) {
+		const user = requireUser(req);
+		if (!user.isStaff && user.rating < 5) {
 			throwForbiddenException();
 		}
 		await resetSplit(req.app.redis);

@@ -3,7 +3,6 @@ import { captureMessage } from '@sentry/node';
 import { timingSafeEqual } from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
-import type { IApplication } from '../types/CustomRequest.js';
 import status from '../types/status.js';
 
 interface InternalAuthPayload {
@@ -17,7 +16,7 @@ const CLOCK_SKEW_SECONDS = 5;
 
 function rejectInternal(req: Request): false {
 	req.internal = false;
-	req.application = null as unknown as IApplication;
+	req.application = null;
 
 	return false;
 }
@@ -74,7 +73,7 @@ export function isJwtValid(req: Request): boolean {
 		captureMessage('MICRO_ACCESS_KEY not set.');
 
 		req.internal = false;
-		req.application = null as unknown as IApplication;
+		req.application = null;
 
 		return false;
 	}
@@ -84,7 +83,7 @@ export function isJwtValid(req: Request): boolean {
 	if (!key) {
 		captureMessage('Attempted access to an internal protected route');
 		req.internal = false;
-		req.application = null as unknown as IApplication;
+		req.application = null;
 
 		return false;
 	}
@@ -96,7 +95,7 @@ export function isJwtValid(req: Request): boolean {
 		req.internal = true;
 		req.application = {
 			name: 'internal-application',
-		} as unknown as IApplication;
+		};
 
 		return true;
 	}
@@ -141,7 +140,7 @@ export function isJwtValid(req: Request): boolean {
 
 		req.application = {
 			name: decoded.sub,
-		} as unknown as IApplication;
+		};
 		req.internal = true;
 
 		return true;

@@ -9,7 +9,7 @@ import { sanitizeInput } from '../../helpers/html.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { requireObjectId } from '../../helpers/validation.js';
 import { isManagement } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { AbsenceModel } from '../../models/absence.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { NotificationModel } from '../../models/notification.js';
@@ -77,6 +77,7 @@ router.post(
 	absenceValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -135,7 +136,7 @@ router.post(
 			await clearCachePrefix(`notifications-${controller}`);
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: controller,
 				action: `%b added a leave of absence for %a until ${expirationDate.toLocaleDateString()}: ${reason}`,
 				actionType: ACTION_TYPE.CREATE_LOA,
@@ -154,6 +155,7 @@ router.delete(
 	isManagement,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 
 			const absence = await AbsenceModel.findOne({ _id: id }).exec();
@@ -167,7 +169,7 @@ router.delete(
 			await clearCachePrefix('user');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: absence.controller,
 				action: `%b deleted the leave of absence for %a.`,
 				actionType: ACTION_TYPE.DELETE_LOA,

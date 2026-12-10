@@ -19,7 +19,7 @@ import {
 } from '../../helpers/staffingRequests.js';
 import { parsePagination } from '../../helpers/validation.js';
 import { isEventsTeam } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { StaffingRequestModel } from '../../models/staffingRequest.js';
 import status from '../../types/status.js';
@@ -229,11 +229,12 @@ router.post(
 	async (req: Request, res: Response, next: NextFunction) => {
 		// Submit staffing request
 		try {
+			const user = requireUser(req);
 			requireValid(req);
 
 			const requestId = new Types.ObjectId();
 
-			if (!(await reserveSlot(req.user.cid, requestId))) {
+			if (!(await reserveSlot(user.cid, requestId))) {
 				throwTooManyRequestsException(
 					'You have reached the maximum limit of staffing requests with a pending status.',
 				);
@@ -244,10 +245,10 @@ router.post(
 			try {
 				newRequest = await StaffingRequestModel.create({
 					_id: requestId,
-					cid: req.user.cid,
+					cid: user.cid,
 					vaName: req.body.vaName,
-					name: req.user.name,
-					email: req.user.email,
+					name: user.name,
+					email: user.email,
 					date: req.body.date,
 					pilots: req.body.pilots,
 					route: req.body.route,
@@ -268,8 +269,8 @@ router.post(
 				template: `staffingRequest`,
 				context: {
 					vaName: req.body.vaName,
-					name: req.user.name,
-					email: req.user.email,
+					name: user.name,
+					email: user.email,
 					date: req.body.date,
 					pilots: req.body.pilots,
 					route: req.body.route,
@@ -292,6 +293,7 @@ router.put(
 	updateValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			requireValid(req);
 
 			const staffingRequest = await StaffingRequestModel.findOne({
@@ -360,7 +362,7 @@ router.put(
 				});
 
 				await DossierModel.create({
-					by: req.user.cid,
+					by: user.cid,
 					affected: -1,
 					action: `%b approved a staffing request for ${staffingRequest.vaName}.`,
 					actionType: ACTION_TYPE.APPROVE_STAFFING_REQUEST,
@@ -369,7 +371,7 @@ router.put(
 				await releaseSlot(staffingRequest._id);
 
 				await DossierModel.create({
-					by: req.user.cid,
+					by: user.cid,
 					affected: -1,
 					action: `%b rejected a staffing request for ${staffingRequest.vaName}.`,
 					actionType: ACTION_TYPE.REJECT_STAFFING_REQUEST,

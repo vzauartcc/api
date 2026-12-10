@@ -27,6 +27,7 @@ import getUser, {
 	authCookieOptions,
 	deleteAuthCookie,
 	isUserValid,
+	requireUser,
 } from '../../middleware/user.js';
 import oAuth from '../../middleware/vatsim.js';
 import { ControllerHoursModel } from '../../models/controllerHours.js';
@@ -59,8 +60,9 @@ router.get('/', userOrInternal, async (req: Request, res: Response, next: NextFu
 				.cache('10 minutes', 'users-users-internal')
 				.exec();
 		} else {
+			const authUser = requireUser(req);
 			let select = '-discordInfo -idsToken';
-			if (!req.user.isStaff) {
+			if (!authUser.isStaff) {
 				select += ' -broadcast -prefName -email -discord';
 			}
 			allUsers = await UserModel.find({})
@@ -90,7 +92,7 @@ router.get('/', userOrInternal, async (req: Request, res: Response, next: NextFu
 					},
 				])
 				.lean({ virtuals: true })
-				.cache('10 minutes', `users-users-user-${req.user.isStaff ? 'staff' : 'member'}`)
+				.cache('10 minutes', `users-users-user-${authUser.isStaff ? 'staff' : 'member'}`)
 				.exec();
 		}
 
@@ -159,13 +161,14 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 
 router.post('/idsToken', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const idsToken = randomUUID();
 
-		await UserModel.findOneAndUpdate({ cid: req.user.cid }, { idsToken }).exec();
-		await clearUserCache(req.user.cid);
+		await UserModel.findOneAndUpdate({ cid: user.cid }, { idsToken }).exec();
+		await clearUserCache(user.cid);
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b generated a new IDS Token.`,
 			actionType: ACTION_TYPE.GENERATE_IDS_TOKEN,
@@ -311,22 +314,23 @@ router.get('/logout', async (req: Request, res: Response, next: NextFunction) =>
 
 router.get('/sessions', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const sessions = await ControllerHoursModel.find({
-			cid: req.user.cid,
+			cid: user.cid,
 			timeStart: { $gte: zau.activity.period.startOfCurrent },
 		})
 			.sort({ timeStart: -1 })
 			.lean()
-			.cache('10 minutes', `user-sessions-hours-${req.user.cid}`)
+			.cache('10 minutes', `user-sessions-hours-${user.cid}`)
 			.exec();
 
 		const trainings = await TrainingSessionModel.find({
-			studentCid: req.user.cid,
+			studentCid: user.cid,
 			startTime: { $gte: zau.activity.period.startOfCurrent },
 		})
 			.sort({ startTime: -1 })
 			.lean()
-			.cache('10 minutes', `user-sessions-trainings-${req.user.cid}`)
+			.cache('10 minutes', `user-sessions-trainings-${user.cid}`)
 			.exec();
 
 		return res.status(status.OK).json({
@@ -343,32 +347,33 @@ router.get('/sessions', getUser, async (req: Request, res: Response, next: NextF
 //#region Notifications
 router.get('/notifications', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 
 		const unread = await NotificationModel.countDocuments({
 			deleted: false,
-			recipient: req.user.cid,
+			recipient: user.cid,
 			read: false,
 		})
-			.cache('10 minutes', `notifications-${req.user.cid}-unread`)
+			.cache('10 minutes', `notifications-${user.cid}-unread`)
 			.exec();
 
 		const amount = await NotificationModel.countDocuments({
 			deleted: false,
-			recipient: req.user.cid,
+			recipient: user.cid,
 		})
-			.cache('10 minutes', `notifications-${req.user.cid}-count`)
+			.cache('10 minutes', `notifications-${user.cid}-count`)
 			.exec();
 
 		const notif = await NotificationModel.find({
-			recipient: req.user.cid,
+			recipient: user.cid,
 			deleted: false,
 		})
 			.skip(limit * (page - 1))
 			.limit(limit)
 			.sort({ createdAt: 'desc' })
 			.lean()
-			.cache('10 minutes', `notifications-${req.user.cid}-${page}-${limit}`)
+			.cache('10 minutes', `notifications-${user.cid}-${page}-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({
@@ -386,14 +391,15 @@ router.put(
 	getUser,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			await NotificationModel.updateMany(
-				{ recipient: req.user.cid },
+				{ recipient: user.cid },
 				{
 					read: true,
 				},
 			).exec();
 
-			await clearCachePrefix(`notifications-${req.user.cid}`);
+			await clearCachePrefix(`notifications-${user.cid}`);
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -407,6 +413,7 @@ router.delete(
 	getUser,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (
 				!req.params['id'] ||
 				req.params['id'] === 'undefined' ||
@@ -417,14 +424,14 @@ router.delete(
 
 			const deleted = await NotificationModel.deleteOne({
 				_id: req.params['id'],
-				recipient: req.user.cid,
+				recipient: user.cid,
 			}).exec();
 
 			if (deleted.deletedCount === 0) {
 				throwNotFoundException('Notification Not Found');
 			}
 
-			await clearCachePrefix(`notifications-${req.user.cid}`);
+			await clearCachePrefix(`notifications-${user.cid}`);
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {
@@ -438,6 +445,7 @@ router.put(
 	getUser,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (
 				!req.params['id'] ||
 				req.params['id'] === 'undefined' ||
@@ -447,7 +455,7 @@ router.put(
 			}
 
 			const updated = await NotificationModel.findOneAndUpdate(
-				{ _id: req.params['id'], recipient: req.user.cid },
+				{ _id: req.params['id'], recipient: user.cid },
 				{ read: true },
 			).exec();
 
@@ -455,7 +463,7 @@ router.put(
 				throwNotFoundException('Notification Not Found');
 			}
 
-			await clearCachePrefix(`notifications-${req.user.cid}`);
+			await clearCachePrefix(`notifications-${user.cid}`);
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -469,9 +477,10 @@ router.delete(
 	getUser,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			await NotificationModel.deleteMany({ recipient: req.user.cid }).exec();
+			const user = requireUser(req);
+			await NotificationModel.deleteMany({ recipient: user.cid }).exec();
 
-			await clearCachePrefix(`notifications-${req.user.cid}`);
+			await clearCachePrefix(`notifications-${user.cid}`);
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {
@@ -483,6 +492,7 @@ router.delete(
 
 router.patch('/profile', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { bio } = req.body ?? {};
 
 		if (typeof bio !== 'string') {
@@ -494,15 +504,15 @@ router.patch('/profile', getUser, async (req: Request, res: Response, next: Next
 		}
 
 		await UserModel.findOneAndUpdate(
-			{ cid: req.user.cid },
+			{ cid: user.cid },
 			{
 				bio: sanitizeInput(bio),
 			},
 		).exec();
-		await clearUserCache(req.user.cid);
+		await clearUserCache(user.cid);
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b updated their profile.`,
 			actionType: ACTION_TYPE.UPDATE_SELF,

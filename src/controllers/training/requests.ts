@@ -11,7 +11,7 @@ import {
 import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { NotificationModel } from '../../models/notification.js';
 import { TrainingRequestMilestoneModel } from '../../models/trainingMilestone.js';
 import { TrainingRequestModel } from '../../models/trainingRequest.js';
@@ -23,8 +23,9 @@ const router = Router();
 
 router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const upcoming = await TrainingRequestModel.find({
-			studentCid: req.user.cid,
+			studentCid: user.cid,
 			deleted: false,
 			startTime: {
 				$gt: new Date(new Date().toUTCString()), // request is in the future
@@ -34,7 +35,7 @@ router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextF
 			.populate('milestone', 'code name')
 			.sort({ startTime: 'asc' })
 			.lean()
-			.cache('10 minutes', `training-requests-${req.user.cid}`)
+			.cache('10 minutes', `training-requests-${user.cid}`)
 			.exec();
 
 		return res.status(status.OK).json(upcoming);
@@ -45,6 +46,7 @@ router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextF
 
 router.post('/new', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		if (!req.body?.never || req.body.never) {
 			throwBadRequestException('Temporarily Disabled');
 		}
@@ -85,10 +87,10 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 			throwBadRequestException('Duration must be less than 16 hours');
 		}
 
-		const student = await UserModel.findOne({ cid: req.user.cid })
+		const student = await UserModel.findOne({ cid: user.cid })
 			.select('fname lname')
 			.lean()
-			.cache('10 minutes', `user-training-${req.user.cid}`)
+			.cache('10 minutes', `user-training-${user.cid}`)
 			.exec();
 		if (!student) {
 			throwNotFoundException('Student Not Found');
@@ -108,7 +110,7 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 			throwNotFoundException('Milestone Not Found');
 		}
 
-		const quotaKey = `TRAININGREQ:${req.user.cid}`;
+		const quotaKey = `TRAININGREQ:${user.cid}`;
 		const requestCount = await req.app.redis.incr(quotaKey);
 
 		if (requestCount === 1) {
@@ -123,7 +125,7 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 
 		try {
 			await TrainingRequestModel.create({
-				studentCid: req.user.cid,
+				studentCid: user.cid,
 				startTime: new Date(req.body.startTime),
 				endTime: new Date(req.body.endTime),
 				milestoneCode,
@@ -135,7 +137,7 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 			throw err;
 		}
 
-		await clearCachePrefix(`training-requests-${req.user.cid}`);
+		await clearCachePrefix(`training-requests-${user.cid}`);
 		await clearCachePrefix('open-requests');
 		await clearCachePrefix('stats');
 
@@ -247,6 +249,7 @@ router.post(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 			const startTime = parseDate(req.body.startTime, 'start time');
 			const endTime = parseDate(req.body.endTime, 'end time');
@@ -277,7 +280,7 @@ router.post(
 				throwNotFoundException('Training Request Not Found');
 			}
 
-			if (target.studentCid === req.user.cid) {
+			if (target.studentCid === user.cid) {
 				throwForbiddenException('You cannot take your own training request');
 			}
 
@@ -287,7 +290,7 @@ router.post(
 
 			const clash = await TrainingSessionModel.findOne({
 				deleted: { $ne: true },
-				$or: [{ instructorCid: req.user.cid }, { studentCid: target.studentCid }],
+				$or: [{ instructorCid: user.cid }, { studentCid: target.studentCid }],
 				startTime: { $lt: endTime },
 				endTime: { $gt: startTime },
 			})
@@ -297,7 +300,7 @@ router.post(
 
 			if (clash) {
 				throwConflictException(
-					clash.instructorCid === req.user.cid
+					clash.instructorCid === user.cid
 						? 'You already have a session during that time'
 						: 'The student already has a session during that time',
 				);
@@ -306,7 +309,7 @@ router.post(
 			// Session is created first so a lost claim race can be rolled back.
 			const session = await TrainingSessionModel.create({
 				studentCid: target.studentCid,
-				instructorCid: req.user.cid,
+				instructorCid: user.cid,
 				startTime,
 				endTime,
 				milestoneCode: target.milestoneCode,
@@ -316,13 +319,13 @@ router.post(
 			const request = await TrainingRequestModel.findOneAndUpdate(
 				{
 					_id: id,
-					studentCid: { $ne: req.user.cid },
+					studentCid: { $ne: user.cid },
 					instructorCid: null,
 					deleted: false,
 				},
 				{
 					$set: {
-						instructorCid: req.user.cid,
+						instructorCid: user.cid,
 						startTime,
 						endTime,
 					},
@@ -339,7 +342,7 @@ router.post(
 
 			await clearCachePrefix('open-requests');
 			await clearCachePrefix(`training-requests-${request.studentCid}`);
-			await clearCachePrefix(`sessions-instructor-${req.user.cid}`);
+			await clearCachePrefix(`sessions-instructor-${user.cid}`);
 			await clearCachePrefix('user-sessions');
 			await clearCachePrefix('stats');
 
@@ -352,10 +355,10 @@ router.post(
 				throwNotFoundException('Student Not Found');
 			}
 
-			const instructor = await UserModel.findOne({ cid: req.user.cid })
+			const instructor = await UserModel.findOne({ cid: user.cid })
 				.select('fname lname email')
 				.lean()
-				.cache('10 minutes', `user-take-${req.user.cid}`)
+				.cache('10 minutes', `user-take-${user.cid}`)
 				.exec();
 			if (!instructor) {
 				throwNotFoundException('Instructor Not Found');
@@ -399,6 +402,7 @@ router.post(
 
 router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const id = requireObjectId(req.params['id']);
 
 		const request = await TrainingRequestModel.findOne({
@@ -416,9 +420,9 @@ router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFun
 			);
 		}
 
-		const isSelf = req.user.cid === request.studentCid;
+		const isSelf = user.cid === request.studentCid;
 
-		if (!isSelf && !req.user.isSeniorStaff) {
+		if (!isSelf && !user.isSeniorStaff) {
 			throwForbiddenException('You are not authorized to delete this training request');
 		}
 
@@ -431,19 +435,19 @@ router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFun
 
 		if (isSelf) {
 			await NotificationModel.create({
-				recipient: req.user.cid,
+				recipient: user.cid,
 				read: false,
 				title: 'Training Request Cancelled',
 				content: 'You have deleted your training request.',
 			});
 
-			clearCachePrefix(`notifications-${req.user.cid}`);
+			clearCachePrefix(`notifications-${user.cid}`);
 		} else {
 			await NotificationModel.create({
 				recipient: request.studentCid,
 				read: false,
 				title: 'Training Request Cancelled',
-				content: `Your training request has been deleted by ${req.user.name}.`,
+				content: `Your training request has been deleted by ${user.name}.`,
 			});
 
 			clearCachePrefix(`notifications-${request.studentCid}`);

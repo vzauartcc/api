@@ -10,7 +10,7 @@ import { isAttemptExpired, sanitizeAttemptForStudent, sanitizeTimeSpent } from '
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { parsePagination } from '../../helpers/validation.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { ExamAttemptModel, type IExamAttempt } from '../../models/examAttempt.js';
 import { UserModel } from '../../models/user.js';
@@ -20,10 +20,11 @@ const router = Router();
 
 router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { cid } = req.params;
 
-		if (Number(cid) !== req.user.cid) {
-			if (!req.user.isTrainingStaff) {
+		if (Number(cid) !== user.cid) {
+			if (!user.isTrainingStaff) {
 				throwForbiddenException("You are not authorized to view this user's exam attempts");
 			}
 		}
@@ -40,7 +41,7 @@ router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: N
 			.lean({ virtuals: true })
 			.exec();
 
-		if (req.user.cid === Number(cid)) {
+		if (user.cid === Number(cid)) {
 			attempts.forEach((attempt) => Object.assign(attempt, sanitizeAttemptForStudent(attempt)));
 		}
 
@@ -87,6 +88,7 @@ router.get(
 
 router.get('/:attemptId', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { attemptId } = req.params;
 
 		if (!isValidObjectId(attemptId)) {
@@ -109,11 +111,11 @@ router.get('/:attemptId', getUser, async (req: Request, res: Response, next: Nex
 			throwNotFoundException('Exam Attempt Not Found.');
 		}
 
-		if (req.user.cid !== attempt.student && !req.user.isTrainingStaff) {
+		if (user.cid !== attempt.student && !user.isTrainingStaff) {
 			throwForbiddenException('You are not authorized to view this attempt.');
 		}
 
-		if (req.user.cid === attempt.student) {
+		if (user.cid === attempt.student) {
 			Object.assign(attempt, sanitizeAttemptForStudent(attempt));
 		}
 
@@ -195,6 +197,7 @@ router.get(
 
 router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { id } = req.params;
 		const { questionId, selectedOptions, timeSpent } = req.body;
 		const timeSpentMs = sanitizeTimeSpent(timeSpent);
@@ -216,7 +219,7 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 		for (let retry = 0; ; retry++) {
 			const attempt = await ExamAttemptModel.findOne({
 				_id: id,
-				student: req.user.cid,
+				student: user.cid,
 				status: { $nin: ['completed', 'timed_out'] },
 				deleted: { $ne: true },
 			}).exec();
@@ -286,6 +289,7 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 // Submit Exam Attempt
 router.post('/:id/submit', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { id } = req.params;
 
 		if (!isValidObjectId(id)) {
@@ -294,7 +298,7 @@ router.post('/:id/submit', getUser, async (req: Request, res: Response, next: Ne
 
 		const attempt = await ExamAttemptModel.findOne({
 			_id: id,
-			student: req.user.cid,
+			student: user.cid,
 			status: { $nin: ['completed', 'timed_out'] },
 			deleted: { $ne: true },
 		}).exec();
@@ -316,6 +320,7 @@ router.delete(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { id } = req.params;
 
 			if (!isValidObjectId(id)) {
@@ -334,7 +339,7 @@ router.delete(
 			await attempt.delete();
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: attempt.student,
 				action: `%b deleted exam attempt ${attempt.attemptNumber} for %a`,
 				actionType: ACTION_TYPE.DELETE_EXAM_ATTEMPT,

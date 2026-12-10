@@ -19,7 +19,7 @@ import {
 	requireObjectId,
 } from '../../helpers/validation.js';
 import { isStaff } from '../../middleware/auth.js';
-import getUser, { isUserValid } from '../../middleware/user.js';
+import getUser, { isUserValid, requireUser } from '../../middleware/user.js';
 import { DocumentModel } from '../../models/document.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import status from '../../types/status.js';
@@ -86,12 +86,13 @@ router.get('/:slug', async (req: Request, res: Response, next: NextFunction) => 
 
 router.post('/', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { description, content, fileType } = req.body;
 		const name = requireName(req.body.name);
 		const category = requireCategory(req.body.category);
 		const type = requireDocumentType(req.body.type);
 
-		if (isRestrictedCategory(category) && !req.user.isTrainingStaff) {
+		if (isRestrictedCategory(category) && !user.isTrainingStaff) {
 			throwForbiddenException('You are not authorized to access this');
 		}
 
@@ -154,7 +155,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 				category,
 				description,
 				slug,
-				author: req.user.cid,
+				author: user.cid,
 				type: 'file',
 				fileName: fileName,
 			});
@@ -165,7 +166,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 				description,
 				content,
 				slug,
-				author: req.user.cid,
+				author: user.cid,
 				type: 'doc',
 			});
 		}
@@ -173,7 +174,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 		await clearCachePrefix('documents');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b created the document *${name}*.`,
 			actionType: ACTION_TYPE.CREATE_DOCUMENT,
@@ -187,6 +188,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 
 router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 			throwBadRequestException('Invalid slug');
 		}
@@ -205,7 +207,7 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 
 		if (
 			(isRestrictedCategory(category) || isRestrictedCategory(document.category)) &&
-			!req.user.isTrainingStaff
+			!user.isTrainingStaff
 		) {
 			throwForbiddenException('You are not authorized to access this');
 		}
@@ -304,7 +306,7 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 		await clearCachePrefix('document');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b updated the document *${name}*.`,
 			actionType: ACTION_TYPE.UPDATE_DOCUMENT,
@@ -318,6 +320,7 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 
 router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const id = requireObjectId(req.params['id']);
 
 		const doc = await DocumentModel.findById(id).lean().exec();
@@ -334,7 +337,7 @@ router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next
 		await clearCachePrefix('document');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b deleted the document *${doc.name}*.`,
 			actionType: ACTION_TYPE.DELETE_DOCUMENT,

@@ -7,7 +7,7 @@ import { clearCachePrefix } from '../../helpers/redis.js';
 import { parsePagination } from '../../helpers/validation.js';
 import zau from '../../helpers/zau.js';
 import { isStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { NewsModel } from '../../models/news.js';
 import status from '../../types/status.js';
@@ -62,6 +62,7 @@ router.post(
 	newsValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -91,13 +92,13 @@ router.post(
 				title: cleanTitle,
 				content: sanitizeInput(typeof content === 'string' ? content : ''),
 				uriSlug,
-				createdBy: req.user.cid,
+				createdBy: user.cid,
 			});
 
 			await clearCachePrefix('news');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b created the news item *${cleanTitle}*.`,
 				actionType: ACTION_TYPE.CREATE_NEWS,
@@ -117,7 +118,7 @@ router.post(
 								description: `**News Article Published!**\n\n${cleanDescription.length > 1500 ? cleanDescription.slice(0, 1500) + '...\n\nRead the full article on the website!' : cleanDescription}`,
 								color: 39423,
 								footer: {
-									text: 'Published by ' + req.user.name,
+									text: 'Published by ' + user.name,
 								},
 								url: 'https://www.zauartcc.org/news/' + uriSlug,
 								timestamp: new Date().toISOString(),
@@ -168,6 +169,7 @@ router.patch(
 	newsValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid slug');
 			}
@@ -209,13 +211,13 @@ router.patch(
 			}
 
 			newsItem.content = sanitizeInput(typeof content === 'string' ? content : '');
-			newsItem.createdBy = req.user.cid;
+			newsItem.createdBy = user.cid;
 			await newsItem.save();
 
 			await clearCachePrefix('news');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b updated the news item *${newsItem.title}*.`,
 				actionType: ACTION_TYPE.UPDATE_NEWS,
@@ -234,6 +236,7 @@ router.delete(
 	isStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid slug');
 			}
@@ -251,7 +254,7 @@ router.delete(
 			await clearCachePrefix('news');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b deleted the news item *${newsItem.title}*.`,
 				actionType: ACTION_TYPE.DELETE_NEWS,

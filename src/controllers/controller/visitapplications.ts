@@ -12,7 +12,7 @@ import { requireObjectId } from '../../helpers/validation.js';
 import { vatusaApi, type IVisitingStatus } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { isManagement } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { UserModel } from '../../models/user.js';
 import { VisitApplicationModel } from '../../models/visitApplication.js';
@@ -102,13 +102,14 @@ router.get('/', getUser, isManagement, async (_req: Request, res: Response, next
 
 router.post('/', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const body = req.body ?? {};
 
-		if (req.user.member) {
+		if (user.member) {
 			throwForbiddenException('Members cannot submit a visiting application');
 		}
 
-		if (req.user.rating < 2) {
+		if (user.rating < 2) {
 			throwForbiddenException(
 				'A rating of S1 or higher is required to submit a visiting application',
 			);
@@ -119,7 +120,7 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 		}
 
 		const openApplication = await VisitApplicationModel.exists({
-			cid: req.user.cid,
+			cid: user.cid,
 			deleted: { $ne: true },
 		}).exec();
 		if (openApplication) {
@@ -127,7 +128,7 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 		}
 
 		const recentApplication = await VisitApplicationModel.findOneWithDeleted({
-			cid: req.user.cid,
+			cid: user.cid,
 			createdAt: { $gte: new Date(Date.now() - VISIT_APPLICATION_COOLDOWN_MS) },
 		})
 			.select('_id')
@@ -140,10 +141,10 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 		}
 
 		const userData = {
-			cid: req.user.cid,
-			fname: req.user.fname,
-			lname: req.user.lname,
-			rating: req.user.ratingLong,
+			cid: user.cid,
+			fname: user.fname,
+			lname: user.lname,
+			rating: user.ratingLong,
 			email: body.email.trim(),
 			home: typeof body.facility === 'string' ? body.facility.trim() : undefined,
 			reason: typeof body.reason === 'string' ? sanitizeInput(body.reason).trim() : undefined,
@@ -157,12 +158,12 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 			subject: `Visiting Application Received | Chicago ARTCC`,
 			template: 'visitReceived',
 			context: {
-				name: req.user.name,
+				name: user.name,
 			},
 		}).catch((e) => console.error('Failed to send visiting application receipt', e));
 		await sendMailAndWait({
 			to: 'atm@zauartcc.org, datm@zauartcc.org',
-			subject: `New Visiting Application: ${req.user.name} | Chicago ARTCC`,
+			subject: `New Visiting Application: ${user.name} | Chicago ARTCC`,
 			template: 'staffNewVisit',
 			context: {
 				user: userData,
@@ -177,11 +178,12 @@ router.post('/', getUser, async (req: Request, res: Response, next: NextFunction
 
 router.get('/status', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const count = await VisitApplicationModel.countDocuments({
-			cid: req.user.cid,
+			cid: user.cid,
 			deleted: false,
 		})
-			.cache('5 minutes', `visit-applications-count-${req.user.cid}`)
+			.cache('5 minutes', `visit-applications-count-${user.cid}`)
 			.exec();
 
 		if (zau.isDev) {
@@ -219,7 +221,7 @@ router.get('/status', getUser, async (req: Request, res: Response, next: NextFun
 				});
 			}
 		}
-		const { data: vatusaData } = await vatusaApi.get(`/user/${req.user.cid}/transfer/checklist`);
+		const { data: vatusaData } = await vatusaApi.get(`/user/${user.cid}/transfer/checklist`);
 
 		return res.status(status.OK).json({
 			count,
@@ -247,6 +249,7 @@ router.patch(
 	isManagement,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const authUser = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 
 			const application = await VisitApplicationModel.findById(id).exec();
@@ -309,7 +312,7 @@ router.patch(
 			}
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: authUser.cid,
 				affected: user.cid,
 				action: `%b approved the visiting application for %a.`,
 				actionType: ACTION_TYPE.APPROVE_VISIT,
@@ -328,6 +331,7 @@ router.delete(
 	isManagement,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const authUser = requireUser(req);
 			const id = requireObjectId(req.params['id']);
 
 			const application = await VisitApplicationModel.findById(id).exec();
@@ -363,7 +367,7 @@ router.delete(
 			}).catch((e) => console.error('Failed to send visiting application rejection email', e));
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: authUser.cid,
 				affected: user.cid,
 				action: `%b rejected the visiting application for %a: ${reason}`,
 				actionType: ACTION_TYPE.REJECT_VISIT,

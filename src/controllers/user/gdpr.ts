@@ -14,7 +14,7 @@ import {
 	releaseStaffingSlotsForCid,
 } from '../../helpers/staffingRequests.js';
 import { isManagement } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { AbsenceModel } from '../../models/absence.js';
 import { AtcOnlineModel } from '../../models/atcOnline.js';
 import { AtisOnlineModel } from '../../models/atisOnline.js';
@@ -46,7 +46,8 @@ const router = Router();
 
 router.post('/request', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const cid = req.user.cid;
+		const user = requireUser(req);
+		const cid = user.cid;
 		const claimed = await UserModel.findOneAndUpdate(
 			{
 				cid,
@@ -378,6 +379,7 @@ router.delete(
 	isManagement,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const authUser = requireUser(req);
 			if (
 				!req.params['cid'] ||
 				req.params['cid'] === undefined ||
@@ -510,7 +512,7 @@ router.delete(
 
 			await DossierModel.create({
 				affected: -1,
-				by: req.user.cid,
+				by: authUser.cid,
 				action: `%b completed a Right to Erasure request for ${req.params['cid']}`,
 				actionType: ACTION_TYPE.ERASE_USER_DATA,
 			});

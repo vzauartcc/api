@@ -4,7 +4,7 @@ import { isValidObjectId } from 'mongoose';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
 import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isInstructorAssistant, isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExamIndicator } from '../../models/ratingExam.js';
 import status from '../../types/status.js';
 import ratingExamAttemptRouter from './ratingExamAttempt.js';
@@ -110,6 +110,7 @@ router.post(
 	createRatingExamValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -136,7 +137,7 @@ router.post(
 			const form = await RatingExamModel.create({
 				name: req.body.name,
 				indicators: indicators,
-				updatedBy: req.user.cid,
+				updatedBy: user.cid,
 				certCode: req.body.certCode,
 				isActive: req.body.isActive,
 			});
@@ -157,6 +158,7 @@ router.patch(
 	createRatingExamValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['id'] || !isValidObjectId(req.params['id'])) {
 				throwBadRequestException('invalid id');
 			}
@@ -191,7 +193,7 @@ router.patch(
 					name: req.body.name,
 					isActive: req.body.isActive,
 					indicators: indicators,
-					updatedBy: req.user.cid,
+					updatedBy: user.cid,
 					certCode: req.body.certCode,
 				},
 				{ new: true },
