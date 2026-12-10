@@ -13,6 +13,7 @@ import getUser, { requireUser } from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExam } from '../../models/ratingExam.js';
 import {
 	RatingExamAttemptModel,
+	type IRatingExamAttempt,
 	type IRatingExamAttemptIndicator,
 } from '../../models/ratingExamAttempt.js';
 import { UserModel } from '../../models/user.js';
@@ -22,6 +23,31 @@ const router = Router();
 
 const STUDENT_CIDS_CACHE_KEY = 'rating-attempt-student-cids';
 const STUDENTS_CACHE_KEY = 'rating-attempt-students';
+
+const MAX_ATTEMPT_INSERT_RETRIES = 5;
+
+function isDuplicateKeyError(error: unknown): boolean {
+	return typeof error === 'object' && error !== null && (error as { code?: number }).code === 11000;
+}
+
+async function createAttempt(values: Partial<IRatingExamAttempt>): Promise<IRatingExamAttempt> {
+	for (let i = 0; i < MAX_ATTEMPT_INSERT_RETRIES; i += 1) {
+		const previousAttempts = await RatingExamAttemptModel.countDocuments({
+			studentCid: values.studentCid,
+			ratingExamId: values.ratingExamId,
+		}).exec();
+
+		try {
+			return await RatingExamAttemptModel.create({ ...values, attempt: previousAttempts + 1 });
+		} catch (e) {
+			if (!isDuplicateKeyError(e) || i === MAX_ATTEMPT_INSERT_RETRIES - 1) {
+				throw e;
+			}
+		}
+	}
+
+	throw new Error('Failed to create practical exam attempt');
+}
 
 const createAttemptValidation = [
 	body('studentCid')
@@ -277,19 +303,14 @@ router.post(
 
 			const data = processAttempt(ratingExam, body);
 
-			const previousAttempts = await RatingExamAttemptModel.countDocuments({
-				studentCid: student.cid,
-				ratingExamId: body.ratingExamId,
-			}).exec();
-
-			const form = await RatingExamAttemptModel.create({
+			const form = await createAttempt({
 				...data,
 				studentCid: student.cid,
+				ratingExamId: new Types.ObjectId(body.ratingExamId),
 				instructorCid: user.cid,
 				notes: body.notes || '',
 				theoryNotes: body.theoryNotes || '',
 				practicalNotes: body.practicalNotes || '',
-				attempt: previousAttempts + 1,
 			});
 
 			await clearCacheKey(`rating-attempts-${body.studentCid}`);
@@ -344,6 +365,10 @@ router.patch(
 				throwForbiddenException('You cannot edit your own practical exam');
 			}
 
+			if (attempt.instructorCid !== user.cid && !user.isSeniorStaff) {
+				throwForbiddenException('Not Your Practical Exam Attempt');
+			}
+
 			// Attempts can only be edited in the first 24 hours.
 			if (Date.now() - attempt.createdAt.getTime() > 24 * 60 * 60 * 1000) {
 				throwForbiddenException('Attempt no longer editable');
@@ -386,6 +411,8 @@ router.patch(
 			attempt.notes = body.notes || '';
 			attempt.theoryNotes = body.theoryNotes || '';
 			attempt.practicalNotes = body.practicalNotes || '';
+
+			attempt.editedByCid = user.cid;
 
 			await attempt.save();
 
