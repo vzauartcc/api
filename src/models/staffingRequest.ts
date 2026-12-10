@@ -3,6 +3,7 @@ import MongooseDelete, { type SoftDeleteDocument, type SoftDeleteModel } from 'm
 import type { ITimestamps } from './timestamps.js';
 
 export interface IStaffingRequest extends SoftDeleteDocument, ITimestamps {
+	cid?: number;
 	vaName: string;
 	name: string;
 	email: string;
@@ -16,6 +17,7 @@ export interface IStaffingRequest extends SoftDeleteDocument, ITimestamps {
 
 const StaffingRequestSchema = new Schema<IStaffingRequest>(
 	{
+		cid: { type: Number, index: true },
 		vaName: { type: String, required: true, maxlength: 100 },
 		name: { type: String, required: true, maxlength: 200 },
 		email: { type: String, required: true, maxlength: 320 },

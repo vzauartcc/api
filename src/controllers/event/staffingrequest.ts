@@ -11,6 +11,8 @@ import { clearCacheKey, clearCachePrefix, getRedis } from '../../helpers/redis.j
 import {
 	MAX_PENDING_STAFFING_REQUESTS,
 	RESERVE_STAFFING_SLOT_SCRIPT,
+	STAFFING_OWNER_TTL_SECONDS,
+	rebuildStaffingPendingSlots,
 	releaseStaffingRequestSlot,
 	staffingOwnerKey,
 	staffingPendingKey,
@@ -75,35 +77,51 @@ const updateValidation = [
 	body('accepted').optional().isBoolean().toBoolean(),
 ];
 
-const reserveSlot = async (
-	cid: number,
-	user: { name: string; email: string },
-	requestId: Types.ObjectId,
-): Promise<boolean> => {
+const reserveSlot = async (cid: number, requestId: Types.ObjectId): Promise<boolean> => {
 	const redis = getRedis();
 
 	if (!redis) {
 		const pending = await StaffingRequestModel.countDocuments({
+			cid,
 			accepted: false,
-			name: user.name,
-			email: user.email,
 			deleted: { $ne: true },
 		}).exec();
 
 		return pending < MAX_PENDING_STAFFING_REQUESTS;
 	}
 
-	const reserved = await redis.eval(
-		RESERVE_STAFFING_SLOT_SCRIPT,
-		2,
-		staffingPendingKey(cid),
-		staffingOwnerKey(requestId.toString()),
-		requestId.toString(),
-		cid.toString(),
-		MAX_PENDING_STAFFING_REQUESTS.toString(),
+	const reserve = () =>
+		redis.eval(
+			RESERVE_STAFFING_SLOT_SCRIPT,
+			2,
+			staffingPendingKey(cid),
+			staffingOwnerKey(requestId.toString()),
+			requestId.toString(),
+			cid.toString(),
+			MAX_PENDING_STAFFING_REQUESTS.toString(),
+			STAFFING_OWNER_TTL_SECONDS.toString(),
+		);
+
+	if ((await reserve()) === 1) return true;
+
+	// Saturated: leaked slots (expired owner key, row deleted outside the API) self-heal here.
+	const live = await StaffingRequestModel.find({
+		cid,
+		accepted: false,
+		deleted: { $ne: true },
+	})
+		.select('_id')
+		.lean()
+		.exec();
+
+	const removed = await rebuildStaffingPendingSlots(
+		cid,
+		live.map((request) => request._id.toString()),
 	);
 
-	return reserved === 1;
+	if (removed === 0) return false;
+
+	return (await reserve()) === 1;
 };
 
 const releaseSlot = async (requestId: Types.ObjectId) => {
@@ -215,7 +233,7 @@ router.post(
 
 			const requestId = new Types.ObjectId();
 
-			if (!(await reserveSlot(req.user.cid, req.user, requestId))) {
+			if (!(await reserveSlot(req.user.cid, requestId))) {
 				throwTooManyRequestsException(
 					'You have reached the maximum limit of staffing requests with a pending status.',
 				);
@@ -226,6 +244,7 @@ router.post(
 			try {
 				newRequest = await StaffingRequestModel.create({
 					_id: requestId,
+					cid: req.user.cid,
 					vaName: req.body.vaName,
 					name: req.user.name,
 					email: req.user.email,
