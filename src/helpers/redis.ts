@@ -66,13 +66,39 @@ export function parseRedisConnectionString(connectionString: string): RedisConne
 	}
 }
 
+const SCAN_COUNT = 1000;
+const DEL_CHUNK = 500;
+
+export async function scanKeys(client: Redis, pattern: string): Promise<string[]> {
+	const keys: string[] = [];
+	let cursor = '0';
+
+	do {
+		const [next, batch] = await client.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT);
+		cursor = next;
+		keys.push(...batch);
+	} while (cursor !== '0');
+
+	return keys;
+}
+
+export async function deleteByPattern(client: Redis, pattern: string): Promise<number> {
+	const keys = await scanKeys(client, pattern);
+	let deleted = 0;
+
+	for (let i = 0; i < keys.length; i += DEL_CHUNK) {
+		deleted += await client.del(...keys.slice(i, i + DEL_CHUNK));
+	}
+
+	return deleted;
+}
+
 export async function clearCacheKeys() {
 	if (!cache) return;
 
-	const keys = await cache.keys('cache-mongoose:*');
+	const count = await deleteByPattern(cache, 'cache-mongoose:*');
 
-	if (keys.length > 0) {
-		const count = await cache.del(keys);
+	if (count > 0) {
 		console.log('Deleted', count, 'old cache entries.');
 	}
 }
@@ -91,10 +117,42 @@ export async function clearCacheKey(key: string) {
 export async function clearCachePrefix(prefix: string) {
 	if (!cache) return;
 
-	const keys = await cache.keys(`cache-mongoose:${prefix}*`);
+	const count = await deleteByPattern(cache, `cache-mongoose:${prefix}*`);
 
-	if (keys.length > 0) {
-		const count = await cache.del(keys);
+	if (count > 0) {
 		console.log(`Cleared ${count} cache entires for "${prefix}"`);
 	}
+}
+
+const channelRefs = new Map<string, number>();
+let sharedSubscriber: Redis | null = null;
+
+// A subscribed client cannot run normal commands, so SSE clients share this dedicated connection.
+export function getSubscriber(): Redis {
+	if (!sharedSubscriber) {
+		sharedSubscriber = new Redis(
+			`${process.env['REDIS_URI']}?family=4&connectionName=sse-subscriber`,
+		);
+		sharedSubscriber.on('error', (err) => console.error('[Redis Subscriber]', err));
+	}
+
+	return sharedSubscriber;
+}
+
+export async function subscribeChannel(channel: string): Promise<void> {
+	channelRefs.set(channel, (channelRefs.get(channel) ?? 0) + 1);
+
+	await getSubscriber().subscribe(channel);
+}
+
+export async function unsubscribeChannel(channel: string): Promise<void> {
+	const refs = (channelRefs.get(channel) ?? 1) - 1;
+
+	if (refs > 0) {
+		channelRefs.set(channel, refs);
+		return;
+	}
+
+	channelRefs.delete(channel);
+	await getSubscriber().unsubscribe(channel);
 }
