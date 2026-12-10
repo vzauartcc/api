@@ -14,6 +14,41 @@ import status from '../../types/status.js';
 
 const router = Router();
 
+const UPDATABLE_CONFIG_FIELDS = [
+	'repostChannels',
+	'managedRoles',
+	'ironMic',
+	'onlineControllers',
+	'cleanupChannels',
+	'reminderChannels',
+] as const;
+
+type UpdatableConfigField = (typeof UPDATABLE_CONFIG_FIELDS)[number];
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isUpdatableMessage = (value: unknown): boolean =>
+	isObject(value) &&
+	typeof value['channelId'] === 'string' &&
+	typeof value['messageId'] === 'string';
+
+const isManagedRoleList = (value: unknown): boolean =>
+	Array.isArray(value) &&
+	value.every(
+		(role) =>
+			isObject(role) && typeof role['key'] === 'string' && typeof role['roleId'] === 'string',
+	);
+
+const CONFIG_FIELD_VALIDATORS: Record<UpdatableConfigField, (value: unknown) => boolean> = {
+	repostChannels: isObject,
+	managedRoles: isManagedRoleList,
+	ironMic: isUpdatableMessage,
+	onlineControllers: isUpdatableMessage,
+	cleanupChannels: isObject,
+	reminderChannels: isObject,
+};
+
 router.get('/users', jwtInternalAuth, async (_req: Request, res: Response, next: NextFunction) => {
 	try {
 		const users = await UserModel.find({ discordInfo: { $ne: null } })
@@ -226,14 +261,39 @@ router.put(
 				throwBadRequestException('Invalid request');
 			}
 
-			const config = req.body;
-			if (!config) {
+			const body = req.body;
+			if (!isObject(body)) {
 				throwBadRequestException('Invalid request');
 			}
 
-			await DiscordConfigModel.findOneAndUpdate({ type: 'discord', id: id }, config, {
-				upsert: true,
-			}).exec();
+			const invalidFields = Object.keys(body).filter(
+				(field) => !(UPDATABLE_CONFIG_FIELDS as readonly string[]).includes(field),
+			);
+			if (invalidFields.length > 0) {
+				throwBadRequestException(`Invalid fields: ${invalidFields.join(', ')}`);
+			}
+
+			const config: Record<string, unknown> = {};
+			for (const field of UPDATABLE_CONFIG_FIELDS) {
+				if (!Object.hasOwn(body, field)) continue;
+
+				const value = body[field];
+				if (!CONFIG_FIELD_VALIDATORS[field](value)) {
+					throwBadRequestException(`Invalid ${field}`);
+				}
+
+				config[field] = value;
+			}
+
+			if (Object.keys(config).length === 0) {
+				throwBadRequestException('Invalid request');
+			}
+
+			await DiscordConfigModel.findOneAndUpdate(
+				{ type: 'discord', id: id },
+				{ $set: config },
+				{ upsert: true, runValidators: true, setDefaultsOnInsert: true },
+			).exec();
 
 			await clearCacheKey(`discord-config-${id}`);
 			await clearCacheKey('discord-configs');
@@ -267,8 +327,13 @@ router.patch(
 				throwBadRequestException('Invalid request');
 			}
 
-			const { ironMic, onlineControllers } = req.body;
-			if (!ironMic || !onlineControllers) {
+			const { ironMic, onlineControllers } = req.body ?? {};
+			if (
+				typeof ironMic !== 'string' ||
+				ironMic.trim() === '' ||
+				typeof onlineControllers !== 'string' ||
+				onlineControllers.trim() === ''
+			) {
 				throwBadRequestException('Invalid request');
 			}
 
@@ -394,7 +459,7 @@ router.post(
 
 			await discord.sendMessage(channelId, { content });
 
-			DossierModel.create({
+			await DossierModel.create({
 				by: req.user.cid,
 				affected: -1,
 				action: `%b sent a Discord Message to ${channelId}`,
