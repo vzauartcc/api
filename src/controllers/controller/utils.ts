@@ -8,9 +8,11 @@ import { vatusaApi } from '../../helpers/vatusa.js';
 import { RoleModel, type IRole } from '../../models/role.js';
 import { UserModel, type ICertificationDate, type IUser } from '../../models/user.js';
 
-export async function checkOI(user: IUser) {
+const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+export async function checkOI(user: IUser): Promise<string | null> {
 	try {
-		if (!user) return '';
+		if (!user) return null;
 
 		const oi = await UserModel.find({ deletedAt: null, member: true })
 			.select('oi cid')
@@ -43,51 +45,59 @@ export async function checkOI(user: IUser) {
 	}
 }
 
-export function generateOperatingInitials(fname: string, lname: string, usedOi: string[]): string {
-	let operatingInitials = '';
+export function generateOperatingInitials(
+	fname: string,
+	lname: string,
+	usedOi: string[],
+): string | null {
+	const used = new Set(usedOi);
 	const MAX_TRIES = 10;
 
 	// First initial Last initial
-	operatingInitials = `${fname.charAt(0).toUpperCase()}${lname.charAt(0).toUpperCase()}`;
+	const firstLast = `${fname.charAt(0).toUpperCase()}${lname.charAt(0).toUpperCase()}`;
 
-	if (!usedOi.includes(operatingInitials)) {
-		return operatingInitials;
+	if (!used.has(firstLast)) {
+		return firstLast;
 	}
 
 	// Last initial First initial
-	operatingInitials = `${lname.charAt(0).toUpperCase()}${fname.charAt(0).toUpperCase()}`;
+	const lastFirst = `${lname.charAt(0).toUpperCase()}${fname.charAt(0).toUpperCase()}`;
 
-	if (!usedOi.includes(operatingInitials)) {
-		return operatingInitials;
+	if (!used.has(lastFirst)) {
+		return lastFirst;
 	}
 
 	// Combine first name and last name, start looking for any available OIs.
 	const chars = `${lname.toUpperCase()}${fname.toUpperCase()}`;
 
-	let tries = 0;
-
-	do {
-		operatingInitials = random(chars, 2);
-		tries++;
-	} while (usedOi.includes(operatingInitials) || tries > MAX_TRIES);
-
-	if (!usedOi.includes(operatingInitials)) {
-		return operatingInitials;
+	for (let tries = 0; tries < MAX_TRIES; tries++) {
+		const operatingInitials = random(chars, 2);
+		if (!used.has(operatingInitials)) {
+			return operatingInitials;
+		}
 	}
 
 	// Pick any available two letters in the alphabet to find available OIs.
-	tries = 0;
-
-	do {
-		operatingInitials = random('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 2);
-		tries++;
-	} while (usedOi.includes(operatingInitials) || tries > MAX_TRIES);
-
-	if (!usedOi.includes(operatingInitials)) {
-		return operatingInitials;
+	for (let tries = 0; tries < MAX_TRIES; tries++) {
+		const operatingInitials = random(ALPHABET, 2);
+		if (!used.has(operatingInitials)) {
+			return operatingInitials;
+		}
 	}
 
-	return operatingInitials;
+	// Deterministic sweep of the full two-letter space, so we only give up when
+	// every possible operating initials pair is genuinely taken.
+	for (const first of ALPHABET) {
+		for (const second of ALPHABET) {
+			const operatingInitials = `${first}${second}`;
+			if (!used.has(operatingInitials)) {
+				return operatingInitials;
+			}
+		}
+	}
+
+	// No OI available. Callers must fail loudly rather than reuse an existing OI.
+	return null;
 }
 
 const random = (str: string, len: number) => {
