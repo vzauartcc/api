@@ -276,11 +276,17 @@ app.listen(process.env['PORT'], () => {
 	console.log('Listening on port ' + process.env['PORT']);
 });
 
+/** Reporter for cron task failures: log with task tag + report to Sentry. */
+const cronCatch = (task: string) => (err: unknown) => {
+	console.error(`[${task}]`, err);
+	Sentry.captureException(err);
+};
+
 console.log(`Starting Reset Split task. . . .`);
 // eslint-disable-next-line no-new
 new Cron(
 	'0 9 * * *',
-	{ name: 'Reset Split Map', timezone: 'Etc/UTC', catch: true, protect: true },
+	{ name: 'Reset Split Map', timezone: 'Etc/UTC', catch: cronCatch('Reset Split Map'), protect: true },
 	() => resetSplit(app.redis),
 );
 
@@ -288,21 +294,28 @@ console.log(`Starting Solo Expiration Notification task. . . .`);
 // eslint-disable-next-line no-new
 new Cron(
 	'0 0 * * *',
-	{ name: 'Solo Expiration Notifications', timezone: 'Etc/UTC', catch: true, protect: true },
+	{
+		name: 'Solo Expiration Notifications',
+		timezone: 'Etc/UTC',
+		catch: cronCatch('Solo Expiration Notifications'),
+		protect: true,
+	},
 	() => soloExpiringNotifications(),
 );
 
 console.log(`Starting VATUSA Solo Endorsement Sync task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('0 * * * *', { name: 'Solo Endorsement Sync', catch: true, protect: true }, () =>
-	syncVatusaSoloEndorsements(),
+new Cron(
+	'0 * * * *',
+	{ name: 'Solo Endorsement Sync', catch: cronCatch('Solo Endorsement Sync'), protect: true },
+	() => syncVatusaSoloEndorsements(),
 );
 
 console.log(`Starting Close Old Event Signups task. . . .`);
 // eslint-disable-next-line no-new
 new Cron(
 	'30 * * * *',
-	{ name: 'Close Old Event Signups', catch: true, protect: true },
+	{ name: 'Close Old Event Signups', catch: cronCatch('Close Old Event Signups'), protect: true },
 	() => closeEventSignups(),
 );
 
@@ -313,7 +326,7 @@ new Cron(
 	{
 		name: 'Exam Attempt Expiration',
 		timezone: 'Etc/UTC',
-		catch: (err) => console.error('[Exam Attempt Expiration]', err),
+		catch: cronCatch('Exam Attempt Expiration'),
 		protect: true,
 	},
 	() => expireExamAttempts(),
@@ -323,7 +336,12 @@ console.log(`Starting Neighbor Split fetch task. . . .`);
 // eslint-disable-next-line no-new
 new Cron(
 	'*/5 * * * *',
-	{ name: 'Sync Neighbor Splits', timezone: 'Etc/UTC', catch: true, protect: true },
+	{
+		name: 'Sync Neighbor Splits',
+		timezone: 'Etc/UTC',
+		catch: cronCatch('Sync Neighbor Splits'),
+		protect: true,
+	},
 	() => getNeighborSplits(app.redis),
 );
 getNeighborSplits(app.redis);
@@ -333,7 +351,12 @@ if (process.env['NODE_ENV'] === 'production') {
 	// eslint-disable-next-line no-new
 	new Cron(
 		'0 6 * * *',
-		{ name: 'Training Record Sync', timezone: 'America/Chicago', catch: true, protect: true },
+		{
+			name: 'Training Record Sync',
+			timezone: 'America/Chicago',
+			catch: cronCatch('Training Record Sync'),
+			protect: true,
+		},
 		() => syncVatusaTrainingRecords(),
 	);
 }
