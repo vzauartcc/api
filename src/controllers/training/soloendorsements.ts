@@ -275,7 +275,7 @@ router.patch(
 router.delete(
 	'/:id',
 	getUser,
-	isTrainingStaff,
+	isInstructor,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
 			const id = requireObjectId(req.params['id']);
