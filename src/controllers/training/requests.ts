@@ -261,6 +261,54 @@ router.post(
 				throwBadRequestException('Duration must be between 15 minutes and 8 hours');
 			}
 
+			const target = await TrainingRequestModel.findOne({
+				_id: id,
+				deleted: false,
+			})
+				.select('studentCid instructorCid milestoneCode')
+				.lean()
+				.exec();
+
+			if (!target) {
+				throwNotFoundException('Training Request Not Found');
+			}
+
+			if (target.studentCid === req.user.cid) {
+				throwForbiddenException('You cannot take your own training request');
+			}
+
+			if (target.instructorCid) {
+				throwConflictException('Training Request Already Taken');
+			}
+
+			const clash = await TrainingSessionModel.findOne({
+				deleted: { $ne: true },
+				$or: [{ instructorCid: req.user.cid }, { studentCid: target.studentCid }],
+				startTime: { $lt: endTime },
+				endTime: { $gt: startTime },
+			})
+				.select('instructorCid studentCid')
+				.lean()
+				.exec();
+
+			if (clash) {
+				throwConflictException(
+					clash.instructorCid === req.user.cid
+						? 'You already have a session during that time'
+						: 'The student already has a session during that time',
+				);
+			}
+
+			// Session is created first so a lost claim race can be rolled back.
+			const session = await TrainingSessionModel.create({
+				studentCid: target.studentCid,
+				instructorCid: req.user.cid,
+				startTime,
+				endTime,
+				milestoneCode: target.milestoneCode,
+				submitted: false,
+			});
+
 			const request = await TrainingRequestModel.findOneAndUpdate(
 				{
 					_id: id,
@@ -281,38 +329,15 @@ router.post(
 				.exec();
 
 			if (!request) {
-				const existing = await TrainingRequestModel.findOne({
-					_id: id,
-					deleted: false,
-				})
-					.select('studentCid instructorCid')
-					.lean()
-					.exec();
-
-				if (!existing) {
-					throwNotFoundException('Training Request Not Found');
-				}
-
-				if (existing.studentCid === req.user.cid) {
-					throwForbiddenException('You cannot take your own training request');
-				}
-
+				await session.delete();
 				throwConflictException('Training Request Already Taken');
 			}
+
 			await clearCachePrefix('open-requests');
 			await clearCachePrefix(`training-requests-${request.studentCid}`);
 			await clearCachePrefix(`sessions-instructor-${req.user.cid}`);
 			await clearCachePrefix('user-sessions');
 			await clearCachePrefix('stats');
-
-			const session = await TrainingSessionModel.create({
-				studentCid: request.studentCid,
-				instructorCid: req.user.cid,
-				startTime,
-				endTime,
-				milestoneCode: request.milestoneCode,
-				submitted: false,
-			});
 
 			const student = await UserModel.findOne({ cid: request.studentCid })
 				.select('fname lname email')
