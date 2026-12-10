@@ -9,6 +9,10 @@ import {
 } from '../../helpers/errors.js';
 import { sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCacheKeys } from '../../helpers/redis.js';
+import {
+	releaseStaffingRequestSlot,
+	releaseStaffingSlotsForCid,
+} from '../../helpers/staffingRequests.js';
 import { isManagement } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
 import { AbsenceModel } from '../../models/absence.js';
@@ -26,8 +30,10 @@ import { NewsModel } from '../../models/news.js';
 import { NotificationModel } from '../../models/notification.js';
 import { PilotOnlineModel } from '../../models/pilotOnline.js';
 import { SoloEndorsementModel } from '../../models/soloEndorsement.js';
+import { StaffingRequestModel } from '../../models/staffingRequest.js';
 import { TrainingRequestModel } from '../../models/trainingRequest.js';
 import { TrainingSessionModel } from '../../models/trainingSession.js';
+import { TrainingWaitlistModel } from '../../models/trainingWaitlist.js';
 import { UserModel } from '../../models/user.js';
 import { VisitApplicationModel } from '../../models/visitApplication.js';
 import status from '../../types/status.js';
@@ -237,11 +243,23 @@ async function getGdprData(cid: number) {
 	}
 
 	for await (const item of feedback) {
+		let exported = item;
+
+		if (item.submitter !== cid) {
+			exported = {
+				...item,
+				submitter: -2,
+				name: 'Deleted User',
+				email: 'deleted@user.invalid',
+				anonymous: true,
+			};
+		}
+
 		pack.entry(
 			{
 				name: path.posix.join('feedback', `${item._id}.json`),
 			},
-			Buffer.from(JSON.stringify(item, null, 2)),
+			Buffer.from(JSON.stringify(exported, null, 2)),
 		);
 	}
 
@@ -460,6 +478,30 @@ router.delete(
 			await TrainingSessionModel.updateMany(
 				{ instructorCid: user.cid },
 				{ $set: { instructorCid: -2 } },
+			).exec();
+
+			// -1 is the waitlist's "unassigned" sentinel; do not point entries at a former user.
+			await TrainingWaitlistModel.deleteMany({ studentCid: user.cid }).exec();
+			await TrainingWaitlistModel.updateMany(
+				{ instructorCid: user.cid },
+				{ $set: { instructorCid: -1, assignedDate: null } },
+			).exec();
+
+			const staffingRequests = await StaffingRequestModel.find({ email: user.email })
+				.select('_id accepted')
+				.lean()
+				.exec();
+
+			for (const request of staffingRequests) {
+				await releaseStaffingRequestSlot(request._id.toString());
+			}
+
+			await releaseStaffingSlotsForCid(user.cid);
+
+			await StaffingRequestModel.deleteMany({ email: user.email, accepted: false }).exec();
+			await StaffingRequestModel.updateMany(
+				{ email: user.email },
+				{ $set: { name: 'Deleted User', email: 'deleted@user.invalid' } },
 			).exec();
 
 			await VisitApplicationModel.deleteMany({ cid: user.cid }).exec();

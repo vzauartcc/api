@@ -8,6 +8,13 @@ import {
 } from '../../helpers/errors.js';
 import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCacheKey, clearCachePrefix, getRedis } from '../../helpers/redis.js';
+import {
+	MAX_PENDING_STAFFING_REQUESTS,
+	RESERVE_STAFFING_SLOT_SCRIPT,
+	releaseStaffingRequestSlot,
+	staffingOwnerKey,
+	staffingPendingKey,
+} from '../../helpers/staffingRequests.js';
 import { parsePagination } from '../../helpers/validation.js';
 import { isEventsTeam } from '../../middleware/auth.js';
 import getUser from '../../middleware/user.js';
@@ -22,26 +29,6 @@ const LIST_CACHE_PREFIX = 'staffing-requests';
 
 const COUNT_ALL_CACHE_KEY = `${COUNT_CACHE_PREFIX}-all`;
 const COUNT_UPCOMING_CACHE_KEY = `${COUNT_CACHE_PREFIX}-upcoming`;
-const MAX_PENDING = 3;
-
-const pendingKey = (cid: number) => `staffing-requests:pending:${cid}`;
-const ownerKey = (requestId: string) => `staffing-requests:owner:${requestId}`;
-
-const RESERVE_SLOT_SCRIPT = `
-local count = redis.call('SCARD', KEYS[1])
-if count >= tonumber(ARGV[3]) then return 0 end
-redis.call('SADD', KEYS[1], ARGV[1])
-redis.call('SET', KEYS[2], ARGV[2])
-return 1
-`;
-
-const RELEASE_SLOT_SCRIPT = `
-local owner = redis.call('GET', KEYS[1])
-if not owner then return 0 end
-redis.call('SREM', 'staffing-requests:pending:' .. owner, ARGV[1])
-redis.call('DEL', KEYS[1])
-return 1
-`;
 
 const requireValid = (req: Request) => {
 	const errors = validationResult(req);
@@ -103,27 +90,24 @@ const reserveSlot = async (
 			deleted: { $ne: true },
 		}).exec();
 
-		return pending < MAX_PENDING;
+		return pending < MAX_PENDING_STAFFING_REQUESTS;
 	}
 
 	const reserved = await redis.eval(
-		RESERVE_SLOT_SCRIPT,
+		RESERVE_STAFFING_SLOT_SCRIPT,
 		2,
-		pendingKey(cid),
-		ownerKey(requestId.toString()),
+		staffingPendingKey(cid),
+		staffingOwnerKey(requestId.toString()),
 		requestId.toString(),
 		cid.toString(),
-		MAX_PENDING.toString(),
+		MAX_PENDING_STAFFING_REQUESTS.toString(),
 	);
 
 	return reserved === 1;
 };
 
 const releaseSlot = async (requestId: Types.ObjectId) => {
-	const redis = getRedis();
-	if (!redis) return;
-
-	await redis.eval(RELEASE_SLOT_SCRIPT, 1, ownerKey(requestId.toString()), requestId.toString());
+	await releaseStaffingRequestSlot(requestId.toString());
 };
 
 const invalidateStaffingRequestCaches = async (staffingRequestId?: string) => {
