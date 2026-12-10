@@ -6,6 +6,8 @@ on:
       - 'staging'
   workflow_dispatch:
 
+permissions: {}
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: vzauartcc/api
@@ -15,6 +17,10 @@ env:
 jobs:
   Build-and-Push-to-GHCR:
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
 
     if: |
       !(github.event.head_commit.author.email == '29139614+renovate[bot]@users.noreply.github.com' ||
@@ -42,7 +48,7 @@ jobs:
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:staging
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
