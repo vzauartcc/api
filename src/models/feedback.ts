@@ -42,6 +42,7 @@ FeedbackSchema.index({ submitter: 1, createdAt: -1 });
 
 FeedbackSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 FeedbackSchema.virtual('controller', {

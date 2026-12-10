@@ -37,6 +37,7 @@ SoloEndorsementSchema.index(
 
 SoloEndorsementSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 SoloEndorsementSchema.virtual('student', {

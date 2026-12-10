@@ -47,6 +47,7 @@ TrainingRequestSchema.pre('validate', function (next) {
 
 TrainingRequestSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 TrainingRequestSchema.virtual('milestone', {

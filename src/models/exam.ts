@@ -47,6 +47,7 @@ ExamSchema.virtual('certification', {
 
 ExamSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 export const ExamModel = model<IExam, SoftDeleteModel<IExam>>('Exam', ExamSchema);

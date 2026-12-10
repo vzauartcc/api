@@ -37,6 +37,7 @@ VisitApplicationSchema.index(
 
 VisitApplicationSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 VisitApplicationSchema.virtual('user', {

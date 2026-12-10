@@ -69,6 +69,7 @@ ExamAttemptSchema.index(
 
 ExamAttemptSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 ExamAttemptSchema.virtual('isComplete').get(function (this: IExamAttempt) {

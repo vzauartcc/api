@@ -53,6 +53,7 @@ const TrainingSessionSchema = new Schema<ITrainingSession>(
 
 TrainingSessionSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 TrainingSessionSchema.virtual('milestone', {

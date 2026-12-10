@@ -141,6 +141,7 @@ const UserSchema = new Schema<IUser>(
 
 UserSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 UserSchema.plugin(mongooseLeanVirtuals);

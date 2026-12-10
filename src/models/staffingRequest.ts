@@ -33,6 +33,7 @@ const StaffingRequestSchema = new Schema<IStaffingRequest>(
 
 StaffingRequestSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 export const StaffingRequestModel = model<IStaffingRequest, SoftDeleteModel<IStaffingRequest>>(
