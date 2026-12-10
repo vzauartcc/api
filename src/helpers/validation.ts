@@ -9,6 +9,21 @@ export interface PaginationDefaults {
 
 const MAX_LIMIT = 100;
 
+export const FILE_CATEGORIES = [
+	'loa',
+	'misc',
+	'policy',
+	'sectorFiles',
+	'insguides',
+	'ins',
+	'sop',
+	'training',
+] as const;
+
+export type FileCategory = (typeof FILE_CATEGORIES)[number];
+
+const RESTRICTED_FILE_CATEGORIES: readonly FileCategory[] = ['ins', 'insguides'];
+
 function parseInteger(value: unknown, fallback: number): number {
 	if (value === undefined || value === null || value === '') return fallback;
 
@@ -33,6 +48,26 @@ export function requireObjectId(value: unknown, label = 'ID'): string {
 	}
 
 	return value;
+}
+
+export function requireName(value: unknown, label = 'name'): string {
+	if (typeof value !== 'string' || !value.trim()) {
+		throwBadRequestException(`Invalid ${label}`);
+	}
+
+	return value.trim();
+}
+
+export function requireCategory(value: unknown, label = 'category'): FileCategory {
+	if (typeof value !== 'string' || !FILE_CATEGORIES.includes(value as FileCategory)) {
+		throwBadRequestException(`Invalid ${label}`);
+	}
+
+	return value as FileCategory;
+}
+
+export function isRestrictedCategory(category: string): boolean {
+	return RESTRICTED_FILE_CATEGORIES.includes(category as FileCategory);
 }
 
 export function requireCid(value: unknown, label = 'CID'): number {

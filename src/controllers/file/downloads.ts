@@ -12,7 +12,12 @@ import {
 	isSafeKey,
 	sanitizeFileName,
 } from '../../helpers/s3.js';
-import { requireObjectId } from '../../helpers/validation.js';
+import {
+	isRestrictedCategory,
+	requireCategory,
+	requireName,
+	requireObjectId,
+} from '../../helpers/validation.js';
 import { isStaff } from '../../middleware/auth.js';
 import getUser, { isUserValid } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -37,9 +42,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 			return res.status(status.OK).json(downloads);
 		}
 
-		return res
-			.status(status.OK)
-			.json(downloads.filter((d) => d.category !== 'ins' && d.category !== 'insguides'));
+		return res.status(status.OK).json(downloads.filter((d) => !isRestrictedCategory(d.category)));
 	} catch (e) {
 		return next(e);
 	}
@@ -61,10 +64,7 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
 		// Load user onto req, if logged in
 		await isUserValid(req);
 
-		if (
-			(download.category === 'ins' || download.category === 'insguides') &&
-			(!req.user || !req.user.isTrainingStaff)
-		) {
+		if (isRestrictedCategory(download.category) && (!req.user || !req.user.isTrainingStaff)) {
 			throwForbiddenException('You are not authorized to access this');
 		}
 
@@ -76,9 +76,13 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
 
 router.post('/', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.body.category) {
-			throwBadRequestException('Invalid category');
+		const name = requireName(req.body.name);
+		const category = requireCategory(req.body.category);
+
+		if (isRestrictedCategory(category) && !req.user.isTrainingStaff) {
+			throwForbiddenException('You are not authorized to access this');
 		}
+
 		if (!req.body.fileType) {
 			throwBadRequestException('Missing file');
 		}
@@ -120,10 +124,10 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 		);
 
 		await DownloadModel.create({
-			name: req.body.name,
+			name,
 			description: req.body.description,
 			fileName: fileName,
-			category: req.body.category,
+			category,
 			author: req.user.cid,
 		});
 
@@ -132,7 +136,7 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 		await DossierModel.create({
 			by: req.user.cid,
 			affected: -1,
-			action: `%b created the file *${req.body.name}*.`,
+			action: `%b created the file *${name}*.`,
 			actionType: ACTION_TYPE.CREATE_FILE,
 		});
 
@@ -153,11 +157,21 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 
 		let s3Url = '';
 
+		const name = requireName(req.body.name);
+		const category = requireCategory(req.body.category);
+
+		if (
+			(isRestrictedCategory(category) || isRestrictedCategory(download.category)) &&
+			!req.user.isTrainingStaff
+		) {
+			throwForbiddenException('You are not authorized to access this');
+		}
+
 		if (!req.body.fileType) {
 			await DownloadModel.findByIdAndUpdate(id, {
-				name: req.body.name,
+				name,
 				description: req.body.description,
-				category: req.body.category,
+				category,
 				author: req.user.cid,
 			}).exec();
 		} else {
@@ -202,9 +216,9 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 			);
 
 			await DownloadModel.findByIdAndUpdate(id, {
-				name: req.body.name,
+				name,
 				description: req.body.description,
-				category: req.body.category,
+				category,
 				fileName: fileName,
 				author: req.user.cid,
 			}).exec();
@@ -215,7 +229,7 @@ router.patch('/:id', getUser, isStaff, async (req: Request, res: Response, next:
 		await DossierModel.create({
 			by: req.user.cid,
 			affected: -1,
-			action: `%b updated the file *${req.body.name}*.`,
+			action: `%b updated the file *${name}*.`,
 			actionType: ACTION_TYPE.UPDATE_FILE,
 		});
 
