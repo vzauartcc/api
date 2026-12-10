@@ -1,7 +1,7 @@
 import axios from 'axios';
 import type { NextFunction, Request, Response } from 'express';
 import { throwBadRequestException, throwForbiddenException } from '../helpers/errors.js';
-import { consumeOAuthState, OAUTH_BROWSER_COOKIE } from '../helpers/oauth.js';
+import { consumeOAuthState, OAUTH_BROWSER_COOKIE, peekOAuthState } from '../helpers/oauth.js';
 import { getVatsimClientId, IDS_ORIGIN } from '../helpers/vatsimOauth.js';
 import status from '../types/status.js';
 
@@ -30,8 +30,14 @@ export default async function (req: Request, res: Response, next: NextFunction) 
 	]);
 
 	const origin = req.headers.origin;
-	if (origin && allowedOrigins.has(origin)) {
-		redirectUrl = allowedOrigins.get(origin)!;
+	if (origin) {
+		const allowedRedirect = allowedOrigins.get(origin);
+
+		if (!allowedRedirect) {
+			return res.status(status.FORBIDDEN).json();
+		}
+
+		redirectUrl = allowedRedirect;
 	}
 
 	const params = new URLSearchParams();
@@ -57,20 +63,26 @@ export default async function (req: Request, res: Response, next: NextFunction) 
 	params.append('client_secret', clientSecret);
 
 	try {
+		const browserId = req.cookies[OAUTH_BROWSER_COOKIE];
+
+		const pendingState = await peekOAuthState(req.app.redis, req.body.state, 'vatsim');
+
+		if (!pendingState) {
+			throwBadRequestException('Login session expired or invalid. Please try logging in again.');
+		}
+
+		if (
+			!pendingState.browserId ||
+			typeof browserId !== 'string' ||
+			browserId !== pendingState.browserId
+		) {
+			throwForbiddenException('Login session does not match this browser. Please try again.');
+		}
+
 		const oauthState = await consumeOAuthState(req.app.redis, req.body.state, 'vatsim');
 
 		if (!oauthState) {
 			throwBadRequestException('Login session expired or invalid. Please try logging in again.');
-		}
-
-		const browserId = req.cookies[OAUTH_BROWSER_COOKIE];
-
-		if (
-			!oauthState.browserId ||
-			typeof browserId !== 'string' ||
-			browserId !== oauthState.browserId
-		) {
-			throwForbiddenException('Login session does not match this browser. Please try again.');
 		}
 
 		params.append('code_verifier', oauthState.verifier);

@@ -65,6 +65,16 @@ export async function issueOAuthState(
 	return { state, codeChallenge: codeChallengeFor(verifier), codeChallengeMethod: 'S256' };
 }
 
+function parseState(raw: string, flow: OAuthFlow): OAuthState | null {
+	try {
+		const record = JSON.parse(raw) as OAuthState;
+
+		return record.flow === flow ? record : null;
+	} catch {
+		return null;
+	}
+}
+
 // Returns null when the state is missing, unknown, expired, already used, or for another flow.
 export async function consumeOAuthState(
 	redis: Redis,
@@ -81,11 +91,23 @@ export async function consumeOAuthState(
 		return null;
 	}
 
-	try {
-		const record = JSON.parse(raw) as OAuthState;
+	return parseState(raw, flow);
+}
 
-		return record.flow === flow ? record : null;
-	} catch {
+export async function peekOAuthState(
+	redis: Redis,
+	state: unknown,
+	flow: OAuthFlow,
+): Promise<OAuthState | null> {
+	if (!isOAuthState(state)) {
 		return null;
 	}
+
+	const raw = await redis.get(stateKey(state));
+
+	if (typeof raw !== 'string') {
+		return null;
+	}
+
+	return parseState(raw, flow);
 }
