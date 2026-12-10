@@ -488,7 +488,9 @@ router.patch(
 			session.startTime = start;
 			session.endTime = end;
 			session.studentNotes = sanitizeInput(body.studentNotes);
-			session.insNotes = body.insNotes;
+			if (body.insNotes !== undefined) {
+				session.insNotes = sanitizeInput(body.insNotes);
+			}
 			session.duration = duration;
 			await session.save();
 
