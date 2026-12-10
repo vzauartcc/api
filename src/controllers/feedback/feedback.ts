@@ -22,11 +22,7 @@ import status from '../../types/status.js';
 const router = Router();
 
 const FEEDBACK_RATE_LIMIT = 5;
-const FEEDBACK_RATE_WINDOW_SECONDS = 24 * 60 * 60;
-
-function feedbackRateLimitKey(cid: number) {
-	return `FEEDBACK:${cid}`;
-}
+const FEEDBACK_RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 // validator.js validators stringify input, so check the raw value.
 function isIntInRange(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER) {
@@ -188,21 +184,12 @@ router.post(
 				throwBadRequestException('Controller not found');
 			}
 
-			const rateLimitKey = feedbackRateLimitKey(req.user.cid);
-			let submissions: number | null = null;
+			const recent = await FeedbackModel.countDocuments({
+				submitter: req.user.cid,
+				createdAt: { $gte: new Date(Date.now() - FEEDBACK_RATE_WINDOW_MS) },
+			});
 
-			try {
-				submissions = await req.app.redis.incr(rateLimitKey);
-
-				if (submissions === 1) {
-					await req.app.redis.expire(rateLimitKey, FEEDBACK_RATE_WINDOW_SECONDS);
-				}
-			} catch (e) {
-				// Fail open on Redis errors.
-				console.warn(`Feedback rate limit unavailable for CID ${req.user.cid}:`, e);
-			}
-
-			if (submissions !== null && submissions > FEEDBACK_RATE_LIMIT) {
+			if (recent >= FEEDBACK_RATE_LIMIT) {
 				throwTooManyRequestsException(
 					`You have submitted the maximum of ${FEEDBACK_RATE_LIMIT} feedback entries in the past 24 hours.`,
 				);
@@ -276,7 +263,7 @@ router.get(
 	async (_req: Request, res: Response, next: NextFunction) => {
 		// Get all unapproved feedback
 		try {
-			const feedback = await FeedbackModel.find({ deletedAt: null, approved: false })
+			const feedback = await FeedbackModel.find({ approved: false, deleted: { $ne: true } })
 				.populate('controller', 'fname lname cid')
 				.sort({ createdAt: 'desc' })
 				.lean()
