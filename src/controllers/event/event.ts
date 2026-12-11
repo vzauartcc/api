@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { captureMessage } from '@sentry/node';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { Types, isValidObjectId } from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import discord, { DISCORD_EVENT_NAME_MAX } from '../../helpers/discord.js';
 import {
 	throwBadRequestException,
@@ -879,17 +879,20 @@ router.post('/', getUser, isEventsTeam, async (req: Request, res: Response, next
 
 		let discordEventId;
 		let discordSynced = true;
-		try {
-			const desc = req.body.requiresEventEndorsement
-				? `**Event Endorsement Required**\n${description}`
-				: description;
 
-			const response = await discord.createEvent(name, desc, start, undefined, end);
+		if (zau.isProd) {
+			try {
+				const desc = req.body.requiresEventEndorsement
+					? `**Event Endorsement Required**\n${description}`
+					: description;
 
-			discordEventId = response.id;
-		} catch (e) {
-			discordSynced = false;
-			captureMessage('Failed to create Discord event', { extra: { error: String(e) } });
+				const response = await discord.createEvent(name, desc, start, undefined, end);
+
+				discordEventId = response.id;
+			} catch (e) {
+				discordSynced = false;
+				captureMessage('Failed to create Discord event', { extra: { error: String(e) } });
+			}
 		}
 
 		await EventModel.create({
@@ -1057,32 +1060,35 @@ router.put(
 			}
 
 			let discordSynced = true;
-			if (eventData.discordEventId) {
-				try {
-					await discord.editEvent(eventData.discordEventId, {
-						name: eventData.name,
-						description: eventData.description,
-						...(startChanged && { startTime: eventData.eventStart }),
-						...(endChanged && { endTime: eventData.eventEnd }),
-					});
-				} catch (e) {
-					discordSynced = false;
-					captureMessage('Failed to update Discord event', { extra: { error: String(e) } });
-				}
-			} else {
-				try {
-					const response = await discord.createEvent(
-						eventData.name,
-						eventData.description,
-						eventData.eventStart,
-						undefined,
-						eventData.eventEnd,
-					);
 
-					eventData.discordEventId = response.id;
-				} catch (e) {
-					discordSynced = false;
-					captureMessage('Failed to create Discord event', { extra: { error: String(e) } });
+			if (zau.isProd) {
+				if (eventData.discordEventId) {
+					try {
+						await discord.editEvent(eventData.discordEventId, {
+							name: eventData.name,
+							description: eventData.description,
+							...(startChanged && { startTime: eventData.eventStart }),
+							...(endChanged && { endTime: eventData.eventEnd }),
+						});
+					} catch (e) {
+						discordSynced = false;
+						captureMessage('Failed to update Discord event', { extra: { error: String(e) } });
+					}
+				} else {
+					try {
+						const response = await discord.createEvent(
+							eventData.name,
+							eventData.description,
+							eventData.eventStart,
+							undefined,
+							eventData.eventEnd,
+						);
+
+						eventData.discordEventId = response.id;
+					} catch (e) {
+						discordSynced = false;
+						captureMessage('Failed to create Discord event', { extra: { error: String(e) } });
+					}
 				}
 			}
 
