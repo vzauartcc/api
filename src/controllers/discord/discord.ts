@@ -132,7 +132,7 @@ router.post('/info', getUser, async (req: Request, res: Response, next: NextFunc
 router.delete('/user', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const user = requireUser(req);
-		if (zau.isProd) {
+		if (zau.isProd && user.discord) {
 			await req.app.redis.lpush(
 				'dbot:remove_discord_user',
 				JSON.stringify({ discord: user.discord, token: '' }),
