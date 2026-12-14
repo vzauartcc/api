@@ -1012,6 +1012,12 @@ router.put(
 				}
 			}
 
+			const certsChanged = !sameCodes(oldCertCodes, requestedCerts);
+
+			if (certsChanged && !authUser.isTrainingStaff) {
+				throwForbiddenException('You are not authorized to modify certifications');
+			}
+
 			const existingCertMap = new Map(
 				(user.certificationDate ?? []).map((cert) => [cert.code, cert]),
 			);
@@ -1096,12 +1102,14 @@ router.put(
 				JSON.stringify(user.toJSON({ virtuals: false, version: false })),
 			);
 
-			await TrainingWaitlistModel.deleteMany({
-				studentCid: user.cid,
-				certCode: { $in: user.certCodes ?? [] },
-			}).exec();
+			if (certsChanged) {
+				await TrainingWaitlistModel.deleteMany({
+					studentCid: user.cid,
+					certCode: { $in: user.certCodes ?? [] },
+				}).exec();
 
-			clearCachePrefix('waitlist');
+				clearCachePrefix('waitlist');
+			}
 
 			return res.status(status.OK).json();
 		} catch (e) {
