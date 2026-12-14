@@ -37,9 +37,12 @@ import {
 	assignableRoleCodes,
 	checkOI,
 	clearUserCache,
+	createWithUniqueOi,
 	getRoles,
 	grantCerts,
+	isDuplicateOiError,
 	sanitizeRoleCodes,
+	saveWithUniqueOi,
 	syncUserHistory,
 } from './utils.js';
 import visitRouter from './visitapplications.js';
@@ -587,28 +590,25 @@ router.post(
 
 			const roleCodes = sanitizeRoleCodes(req.body.roleCodes ?? [], await getRoles());
 
-			const userOi = await checkOI({ fname, lname, oi: '' } as IUser);
-			if (!userOi) {
-				throwInternalServerErrorException('Unable to generate operating initials');
-			}
-
-			await UserModel.create({
-				cid,
-				fname,
-				lname,
-				email,
-				rating,
-				broadcast,
-				member,
-				vis,
-				homeFacility: visitorHome,
-				joinDate,
-				prefName,
-				roleCodes,
-				oi: userOi,
-				certCodes: certDates.map((c) => c.code),
-				certificationDate: certDates,
-			});
+			await createWithUniqueOi({ fname, lname }, (oi) =>
+				UserModel.create({
+					cid,
+					fname,
+					lname,
+					email,
+					rating,
+					broadcast,
+					member,
+					vis,
+					homeFacility: visitorHome,
+					joinDate,
+					prefName,
+					roleCodes,
+					oi,
+					certCodes: certDates.map((c) => c.code),
+					certificationDate: certDates,
+				}),
+			);
 			await clearUserCache(cid);
 			await clearCachePrefix('operating-initials');
 
@@ -766,7 +766,7 @@ router.patch(
 
 			user.member = isMember;
 
-			await user.save();
+			await saveWithUniqueOi(user, () => user.save());
 
 			clearUserCache(user.cid);
 			await clearCachePrefix('operating-initials');
@@ -851,7 +851,7 @@ router.patch(
 				}
 			}
 
-			await user.save();
+			await saveWithUniqueOi(user, () => user.save());
 			clearUserCache(user.cid);
 			await clearCachePrefix('operating-initials');
 
@@ -1073,7 +1073,14 @@ router.put(
 			user.certCodes = updatedCertificationDate.map((c) => c.code);
 			user.certificationDate = updatedCertificationDate;
 
-			await user.save();
+			try {
+				await user.save();
+			} catch (e) {
+				if (isDuplicateOiError(e)) {
+					throwConflictException(`Operating initials ${user.oi} are already in use`);
+				}
+				throw e;
+			}
 			clearUserCache(user.cid);
 			await clearCachePrefix('operating-initials');
 

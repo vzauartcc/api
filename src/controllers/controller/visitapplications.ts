@@ -17,7 +17,7 @@ import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { UserModel } from '../../models/user.js';
 import { VisitApplicationModel } from '../../models/visitApplication.js';
 import status from '../../types/status.js';
-import { checkOI, clearUserCache, grantCerts } from './utils.js';
+import { checkOI, clearUserCache, grantCerts, saveWithUniqueOi } from './utils.js';
 
 const router = Router();
 
@@ -280,7 +280,7 @@ router.patch(
 			user.certCodes = certDates.map((c) => c.code);
 			user.certificationDate = certDates;
 
-			await user.save();
+			await saveWithUniqueOi(user, () => user.save());
 			clearUserCache(user.cid);
 			await clearCacheKey('operating-initials-cid');
 

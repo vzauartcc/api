@@ -38,10 +38,61 @@ export async function checkOI(user: IUser): Promise<string | null> {
 			oi.map((oi) => oi.oi || '').filter((oi) => oi !== ''),
 		);
 
-		await clearCachePrefix('operating-initials');
+		await clearCacheKey('operating-initials-cid');
 		return assignedOi;
 	} catch (e) {
 		throwInternalServerErrorException(`${e}`);
+	}
+}
+
+const MAX_OI_ATTEMPTS = 3;
+
+export function isDuplicateOiError(e: unknown): boolean {
+	if (typeof e !== 'object' || e === null) return false;
+
+	const { code, keyPattern } = e as { code?: number; keyPattern?: Record<string, unknown> };
+
+	return code === 11000 && !!keyPattern && Object.hasOwn(keyPattern, 'oi');
+}
+
+export async function createWithUniqueOi<T>(
+	user: Pick<IUser, 'fname' | 'lname'>,
+	create: (oi: string) => Promise<T>,
+): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		const oi = await checkOI({ ...user, oi: '' } as IUser);
+		if (!oi) {
+			throwInternalServerErrorException('Unable to generate operating initials');
+		}
+
+		try {
+			return await create(oi);
+		} catch (e) {
+			if (!isDuplicateOiError(e) || attempt >= MAX_OI_ATTEMPTS) throw e;
+			await clearCacheKey('operating-initials-cid');
+		}
+	}
+}
+
+export async function saveWithUniqueOi(
+	user: IUser,
+	save: () => Promise<unknown>,
+): Promise<void> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await save();
+			return;
+		} catch (e) {
+			if (!isDuplicateOiError(e) || attempt >= MAX_OI_ATTEMPTS) throw e;
+
+			user.oi = '';
+			await clearCacheKey('operating-initials-cid');
+			const oi = await checkOI(user);
+			if (!oi) {
+				throwInternalServerErrorException('Unable to generate operating initials');
+			}
+			user.oi = oi;
+		}
 	}
 }
 

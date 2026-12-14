@@ -144,6 +144,14 @@ UserSchema.plugin(MongooseDelete, {
 	overrideMethods: 'all',
 });
 
+UserSchema.index(
+	{ oi: 1 },
+	{
+		unique: true,
+		partialFilterExpression: { member: true, oi: { $gt: '' } },
+	},
+);
+
 UserSchema.plugin(mongooseLeanVirtuals);
 
 UserSchema.virtual('name').get(function (this: IUser) {
