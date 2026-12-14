@@ -246,7 +246,7 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 
 		// If the user did not authorize all requested data from the AUTH login, we may have null parameters
 		// If that is the case throw a BadRequest exception.
-		if (Object.values(userData).some((x) => x === null || x === '')) {
+		if (Object.values(userData).some((x) => x === null || x === undefined || x === '')) {
 			throwBadRequestException('All VATSIM data must be authorized');
 		}
 
