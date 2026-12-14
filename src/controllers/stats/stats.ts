@@ -464,7 +464,6 @@ router.get(
 				const exempt = isExempt(user as unknown as IUser, startofPeriod, debugCid);
 				const protectedStatus =
 					user.isStaff ||
-					[1202744].includes(user.cid) ||
 					user.absence.some((a) => new Date(a.expirationDate) > endOfPeriod);
 
 				userData[user.cid] = {
