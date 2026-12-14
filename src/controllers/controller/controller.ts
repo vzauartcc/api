@@ -435,7 +435,11 @@ router.get(
 				])
 					.cache('5 minutes', `controller-hours-${cid}`)
 					.exec(),
-				ControllerHoursModel.countDocuments({ cid, timeEnd: { $ne: null } })
+				ControllerHoursModel.countDocuments({
+					cid,
+					timeEnd: { $ne: null },
+					position: { $regex: /(del|gnd|twr|dep|app|ctr)$/i },
+				})
 					.cache('5 minutes', `controller-hours-count-${cid}-v2`)
 					.exec(),
 			]);
