@@ -291,7 +291,7 @@ router.post(
 				link: `/dash/training/exams`,
 			});
 
-			clearCachePrefix(`notifications-${student.cid}`);
+			await clearCachePrefix(`notifications-${student.cid}`);
 
 			await DossierModel.create({
 				by: user.cid,

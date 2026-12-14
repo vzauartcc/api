@@ -441,7 +441,7 @@ router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFun
 				content: 'You have deleted your training request.',
 			});
 
-			clearCachePrefix(`notifications-${user.cid}`);
+			await clearCachePrefix(`notifications-${user.cid}`);
 		} else {
 			await NotificationModel.create({
 				recipient: request.studentCid,
@@ -450,7 +450,7 @@ router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFun
 				content: `Your training request has been deleted by ${user.name}.`,
 			});
 
-			clearCachePrefix(`notifications-${request.studentCid}`);
+			await clearCachePrefix(`notifications-${request.studentCid}`);
 		}
 
 		return res.sendStatus(status.NO_CONTENT);

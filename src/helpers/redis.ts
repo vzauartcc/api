@@ -96,10 +96,14 @@ export async function deleteByPattern(client: Redis, pattern: string): Promise<n
 export async function clearCacheKeys() {
 	if (!cache) return;
 
-	const count = await deleteByPattern(cache, 'cache-mongoose:*');
+	try {
+		const count = await deleteByPattern(cache, 'cache-mongoose:*');
 
-	if (count > 0) {
-		console.log('Deleted', count, 'old cache entries.');
+		if (count > 0) {
+			console.log('Deleted', count, 'old cache entries.');
+		}
+	} catch (err) {
+		console.error('Failed to clear all cache entries', err);
 	}
 }
 
@@ -107,20 +111,28 @@ export async function clearCacheKeys() {
 export async function clearCacheKey(key: string) {
 	if (!cache) return;
 
-	const count = await cache.del(`cache-mongoose:${key}`);
+	try {
+		const count = await cache.del(`cache-mongoose:${key}`);
 
-	if (count > 0) {
-		console.log(`Cleared cache entry "${key}"`);
+		if (count > 0) {
+			console.log(`Cleared cache entry "${key}"`);
+		}
+	} catch (err) {
+		console.error(`Failed to clear cache entry "${key}"`, err);
 	}
 }
 
 export async function clearCachePrefix(prefix: string) {
 	if (!cache) return;
 
-	const count = await deleteByPattern(cache, `cache-mongoose:${prefix}*`);
+	try {
+		const count = await deleteByPattern(cache, `cache-mongoose:${prefix}*`);
 
-	if (count > 0) {
-		console.log(`Cleared ${count} cache entires for "${prefix}"`);
+		if (count > 0) {
+			console.log(`Cleared ${count} cache entires for "${prefix}"`);
+		}
+	} catch (err) {
+		console.error(`Failed to clear cache entries for "${prefix}"`, err);
 	}
 }
 

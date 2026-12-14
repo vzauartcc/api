@@ -281,7 +281,7 @@ router.patch(
 			user.certificationDate = certDates;
 
 			await saveWithUniqueOi(user, () => user.save());
-			clearUserCache(user.cid);
+			await clearUserCache(user.cid);
 			await clearCacheKey('operating-initials-cid');
 
 			let message = '';

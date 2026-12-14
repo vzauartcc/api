@@ -147,7 +147,7 @@ router.post(
 				content: `You have been issued a solo endorsement for <b>${solo.position}</b> by <b>${user.name}</b>. It will expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 			});
 
-			clearCachePrefix(`notifications-${solo.studentCid}`);
+			await clearCachePrefix(`notifications-${solo.studentCid}`);
 
 			await DossierModel.create({
 				by: user.cid,
@@ -263,7 +263,7 @@ router.patch(
 				content: `You have been issued a solo endorsement for <b>${solo.position}</b> has been extended and will now expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 			});
 
-			clearCachePrefix(`notifications-${solo.studentCid}`);
+			await clearCachePrefix(`notifications-${solo.studentCid}`);
 
 			await DossierModel.create({
 				by: user.cid,

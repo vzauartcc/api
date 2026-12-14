@@ -114,7 +114,7 @@ router.post('/info', getUser, async (req: Request, res: Response, next: NextFunc
 		}
 
 		await user.save();
-		clearUserCache(user.cid);
+		await clearUserCache(user.cid);
 
 		await DossierModel.create({
 			by: user.cid,
@@ -140,7 +140,7 @@ router.delete('/user', getUser, async (req: Request, res: Response, next: NextFu
 		}
 
 		await UserModel.updateOne({ cid: user.cid }, { $unset: { discord: '', discordInfo: '' } });
-		clearUserCache(user.cid);
+		await clearUserCache(user.cid);
 
 		await DossierModel.create({
 			by: user.cid,

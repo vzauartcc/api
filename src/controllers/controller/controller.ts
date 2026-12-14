@@ -355,7 +355,7 @@ router.patch(
 				user.certificationDate = certDates;
 
 				await user.save();
-				clearUserCache(user.cid);
+				await clearUserCache(user.cid);
 
 				await DossierModel.create({
 					by: -1,
@@ -670,7 +670,7 @@ router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: Ne
 
 		await user.save();
 
-		clearUserCache(user.cid);
+		await clearUserCache(user.cid);
 
 		await DossierModel.create({
 			by: -1,
@@ -768,7 +768,7 @@ router.patch(
 
 			await saveWithUniqueOi(user, () => user.save());
 
-			clearUserCache(user.cid);
+			await clearUserCache(user.cid);
 			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({
@@ -852,7 +852,7 @@ router.patch(
 			}
 
 			await saveWithUniqueOi(user, () => user.save());
-			clearUserCache(user.cid);
+			await clearUserCache(user.cid);
 			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({
@@ -930,7 +930,7 @@ router.put('/:cid/roles', internalAuth, async (req: Request, res: Response, next
 		user.roleCodes = finalRoleCodes;
 
 		await user.save();
-		clearUserCache(user.cid);
+		await clearUserCache(user.cid);
 		await clearCachePrefix('operating-initials');
 
 		await DossierModel.create({
@@ -1081,7 +1081,7 @@ router.put(
 				}
 				throw e;
 			}
-			clearUserCache(user.cid);
+			await clearUserCache(user.cid);
 			await clearCachePrefix('operating-initials');
 
 			const changes: string[] = [];
@@ -1115,7 +1115,7 @@ router.put(
 					certCode: { $in: user.certCodes ?? [] },
 				}).exec();
 
-				clearCachePrefix('waitlist');
+				await clearCachePrefix('waitlist');
 			}
 
 			return res.status(status.OK).json();
@@ -1150,7 +1150,7 @@ router.patch(
 			user.certificationDate = [];
 
 			await user.save();
-			clearUserCache(user.cid);
+			await clearUserCache(user.cid);
 
 			req.app.redis.lpush(
 				'dbot:update_user',
@@ -1234,7 +1234,7 @@ router.delete(
 			user.oi = '';
 
 			await user.save();
-			clearUserCache(user.cid);
+			await clearUserCache(user.cid);
 			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({

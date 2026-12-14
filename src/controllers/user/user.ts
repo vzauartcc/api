@@ -273,7 +273,7 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 
 		syncController(user).catch((err) => console.error('Uncaught error in VATUSA user sync', err));
 
-		clearUserCache(user.cid);
+		await clearUserCache(user.cid);
 
 		const apiToken = jwt.sign({ cid }, process.env['JWT_SECRET']!, {
 			expiresIn: '30d',
@@ -551,7 +551,7 @@ router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: Ne
 
 		await user.save();
 
-		clearUserCache(user.cid);
+		await clearUserCache(user.cid);
 
 		return res.status(status.OK).json();
 	} catch (e) {
