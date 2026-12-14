@@ -48,20 +48,32 @@ const submitFeedbackValidation = [
 		.trim()
 		.notEmpty()
 		.withMessage('Position is required')
+		.bail()
 		.isLength({ max: 100 })
-		.withMessage('Position should not exceed 100 characters'),
+		.withMessage('Position should not exceed 100 characters')
+		.bail()
+		.customSanitizer(sanitizeInput)
+		.custom((value: string) => value.trim() !== '')
+		.withMessage('Position is required'),
 	body('comments')
 		.isString()
 		.withMessage('Comments are required')
 		.bail()
-		.custom((value: string) => value.trim() !== '')
+		.trim()
+		.notEmpty()
 		.withMessage('Comments are required')
+		.bail()
 		.isLength({ max: 5000 })
-		.withMessage('Comments section too long'),
+		.withMessage('Comments section too long')
+		.bail()
+		.customSanitizer(sanitizeInput)
+		.custom((value: string) => value.trim() !== '')
+		.withMessage('Comments are required'),
 	body('anon')
 		.optional({ values: 'null' })
-		.custom((value: unknown) => typeof value === 'boolean')
-		.withMessage('Invalid anonymous flag'),
+		.isBoolean()
+		.withMessage('Invalid anonymous flag')
+		.toBoolean(),
 ];
 
 router.get('/', getUser, isSeniorStaff, async (req: Request, res: Response, next: NextFunction) => {
@@ -171,11 +183,7 @@ router.post(
 				throwForbiddenException('You cannot submit feedback about yourself');
 			}
 
-			const cleanComments = sanitizeInput(comments);
-
-			if (!cleanComments.trim()) {
-				throwBadRequestException('Comments are required');
-			}
+			const cleanName = stripTags(user.name);
 
 			const controllerExists = await UserModel.exists({
 				cid: controllerCid,
@@ -198,13 +206,13 @@ router.post(
 			}
 
 			await FeedbackModel.create({
-				name: user.name,
+				name: cleanName,
 				email: user.email,
 				submitter: user.cid,
 				controllerCid,
 				rating,
 				position,
-				comments: cleanComments,
+				comments,
 				anonymous: anon === true,
 				approved: false,
 			});
