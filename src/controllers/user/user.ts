@@ -190,7 +190,7 @@ router.get('/login/state', async (req: Request, res: Response, next: NextFunctio
 		}
 
 		const issued = await issueOAuthState(req.app.redis, { flow: 'vatsim', browserId });
-		const clientId = getVatsimClientId(req.headers.origin);
+		const clientId = getVatsimClientId();
 
 		if (!clientId) {
 			throwInternalServerErrorException('VATSIM OAuth is not configured');
