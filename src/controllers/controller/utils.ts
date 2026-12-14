@@ -74,10 +74,7 @@ export async function createWithUniqueOi<T>(
 	}
 }
 
-export async function saveWithUniqueOi(
-	user: IUser,
-	save: () => Promise<unknown>,
-): Promise<void> {
+export async function saveWithUniqueOi(user: IUser, save: () => Promise<unknown>): Promise<void> {
 	for (let attempt = 1; ; attempt++) {
 		try {
 			await save();
