@@ -271,6 +271,7 @@ router.patch(
 
 			user.member = true;
 			user.vis = true;
+			user.removalDate = null;
 			user.oi = userOi;
 			user.joinDate = user.joinDate ?? new Date();
 
