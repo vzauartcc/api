@@ -35,6 +35,14 @@ const router = Router();
 const BANNER_SIZE_LIMIT = 5 * 1024 * 1024;
 const EVENT_DESCRIPTION_MAX = 2000;
 const EVENT_REQUEST_MAX = 3;
+const EVENT_REQUEST_MAX_LENGTH = 20;
+const EVENT_REQUEST_LABELS = [
+	'Any position',
+	'Any Enroute position',
+	'Any TRACON position',
+	'Any Local positions',
+];
+const CALLSIGN_PATTERN = /^([A-Z]{2,3})(_([A-Z,0-9]{1,3}))?_(DEL|GND|TWR|APP|DEP|CTR)$/;
 
 function validateEventName(name: unknown): string {
 	if (typeof name !== 'string' || !name.trim()) {
@@ -250,10 +258,11 @@ router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next:
 		}
 
 		for (const r of req.body.requests) {
-			if (
-				(/^([A-Z]{2,3})(_([A-Z,0-9]{1,3}))?_(DEL|GND|TWR|APP|DEP|CTR)$/.test(r) ||
-					r.toLowerCase().includes('any')) === false
-			) {
+			if (r.length === 0 || r.length > EVENT_REQUEST_MAX_LENGTH) {
+				throwBadRequestException('Invalid callsign');
+			}
+
+			if (!CALLSIGN_PATTERN.test(r) && !EVENT_REQUEST_LABELS.includes(r)) {
 				throwBadRequestException('Invalid callsign');
 			}
 		}
