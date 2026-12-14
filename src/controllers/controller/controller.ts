@@ -760,6 +760,7 @@ router.patch(
 				user.joinDate = null;
 				user.removalDate = new Date();
 				user.oi = '';
+				user.roleCodes = [];
 				user.vis = false;
 				user.set('homeFacility', undefined);
 			}
