@@ -386,7 +386,7 @@ router.patch(
 			const incomingIndicatorsIds = new Set(body.indicators.map((i) => i.indicatorId));
 
 			const missingIndicators = attempt.indicators.filter(
-				(i) => i.isActive && !incomingIndicatorsIds.has(i._id.toString()),
+				(i) => i.isActive && !incomingIndicatorsIds.has(i.indicatorId.toString()),
 			);
 
 			if (missingIndicators.length > 0) {
@@ -396,7 +396,10 @@ router.patch(
 			}
 
 			const ratingExam = {} as IRatingExam;
-			ratingExam.indicators = [...attempt.indicators];
+			ratingExam.indicators = attempt.indicators.map((i) => ({
+				...i,
+				_id: i.indicatorId,
+			})) as unknown as typeof ratingExam.indicators;
 
 			const data = processAttempt(ratingExam, body);
 
