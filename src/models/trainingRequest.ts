@@ -32,10 +32,7 @@ const TrainingRequestSchema = new Schema<ITrainingRequest>(
 );
 
 TrainingRequestSchema.index({ instructorCid: 1, startTime: 1 });
-TrainingRequestSchema.index(
-	{ studentCid: 1 },
-	{ unique: true, partialFilterExpression: { instructorCid: null, deleted: false } },
-);
+TrainingRequestSchema.index({ studentCid: 1, startTime: 1 });
 
 TrainingRequestSchema.pre('validate', function (next) {
 	if (this.startTime && this.endTime && this.endTime <= this.startTime) {
