@@ -3,6 +3,7 @@ import { body, validationResult } from 'express-validator';
 import { DateTime } from 'luxon';
 import {
 	throwBadRequestException,
+	throwConflictException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
@@ -457,7 +458,13 @@ router.patch(
 			const body = req.body ?? {};
 			const { start, end, duration } = parseSessionTiming(body);
 
-			if (!session.vatusaId || session.vatusaId === 0) {
+			if (!zau.isDev && session.submitted && !session.vatusaId) {
+				throwConflictException(
+					'This training session was already submitted to VATUSA but its record id is missing. Contact staff to reconcile the VATUSA record before editing.',
+				);
+			}
+
+			if (!session.submitted) {
 				let vatusaId = 0;
 				// Send the training record to vatusa
 				if (!zau.isDev) {
@@ -475,14 +482,15 @@ router.patch(
 						solo_granted: false,
 					});
 
-					vatusaId = vatusaRes.data.data.id ?? 0;
+					vatusaId = vatusaRes.data.data?.id ?? 0;
 				}
 
 				console.log('vatusa gave us an id of', vatusaId);
 				// store the vatusa id for updating it later
 				session.vatusaId = vatusaId;
 				session.submitted = true; // submitted sessions show in a different section of the UI
-			} else {
+				await session.save();
+			} else if (session.vatusaId) {
 				await vatusaApi.put(`/training/record/${session.vatusaId}`, {
 					session_date: DateTime.fromJSDate(start).toFormat('y-MM-dd HH:mm'),
 					position: body.position,
@@ -657,7 +665,7 @@ router.post(
 					solo_granted: false,
 				});
 
-				vatusaId = vatusaRes.data.data.id ?? 0;
+				vatusaId = vatusaRes.data.data?.id ?? 0;
 
 				console.log('SUBMIT vatusa session gave id', vatusaId);
 			}
