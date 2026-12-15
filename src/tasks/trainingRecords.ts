@@ -36,8 +36,6 @@ type TrainingSessionDocument = HydratedDocument<ITrainingSession>;
 
 const NOTES_SIMILARITY_THRESHOLD = 0.9;
 
-const SYNC_LOOKBACK_MS = 365 * 24 * 60 * 60 * 1000;
-
 function notesMatch(a?: string | null, b?: string | null): boolean {
 	const left = stripTags(a ?? '');
 	const right = stripTags(b ?? '');
@@ -133,9 +131,19 @@ export async function syncVatusaTrainingRecords() {
 	}
 
 	try {
-		const zauRecords = await TrainingSessionModel.find({
-			createdAt: { $gte: new Date(Date.now() - SYNC_LOOKBACK_MS) },
-		}).exec();
+		const [linkedRecords, unlinkedRecords] = await Promise.all([
+			TrainingSessionModel.findWithDeleted({
+				vatusaId: { $exists: true, $nin: [null, 0] },
+			}).exec(),
+			TrainingSessionModel.find({
+				$or: [
+					{ vatusaId: { $exists: false } },
+					{ vatusaId: null },
+					{ vatusaId: 0 },
+				],
+			}).exec(),
+		]);
+		const zauRecords = [...linkedRecords, ...unlinkedRecords];
 
 		if (!zauRecords || zauRecords.length === 0) {
 			console.log('No ZAU training sessions found, skipping sync.');
