@@ -120,12 +120,15 @@ router.post(
 );
 
 async function getGdprData(cid: number) {
-	const user = await UserModel.findOne({ cid: cid }).select('+idsToken +discordInfo').lean().exec();
+	const user = await UserModel.findOneWithDeleted({ cid: cid })
+		.select('+idsToken +discordInfo')
+		.lean()
+		.exec();
 	if (!user) {
 		throwNotFoundException('User Not Found');
 	}
 
-	const absences = await AbsenceModel.find({ controller: cid }).lean().exec();
+	const absences = await AbsenceModel.findWithDeleted({ controller: cid }).lean().exec();
 	const hours = await ControllerHoursModel.find({ cid: cid }).lean().exec();
 	const createdDocuments = await DocumentModel.find({ author: cid }).lean().exec();
 	const actionLog = await DossierModel.find({
@@ -134,38 +137,38 @@ async function getGdprData(cid: number) {
 		.lean()
 		.exec();
 	const createdFiles = await DownloadModel.find({ author: user.cid }).lean().exec();
-	const events = await EventModel.find({
+	const events = await EventModel.findWithDeleted({
 		$or: [{ createdBy: cid }, { 'positions.takenBy': cid }, { 'signups.cid': cid }],
 	})
 		.lean()
 		.exec();
-	const exams = await ExamModel.find({ createdBy: cid }).lean().exec();
-	const examAttempts = await ExamAttemptModel.find({ student: cid }).lean().exec();
-	const feedback = await FeedbackModel.find({
+	const exams = await ExamModel.findWithDeleted({ createdBy: cid }).lean().exec();
+	const examAttempts = await ExamAttemptModel.findWithDeleted({ student: cid }).lean().exec();
+	const feedback = await FeedbackModel.findWithDeleted({
 		$or: [{ submitter: cid }, { controllerCid: cid }],
 	})
 		.lean()
 		.exec();
-	const news = await NewsModel.find({ createdBy: cid }).lean().exec();
+	const news = await NewsModel.findWithDeleted({ createdBy: cid }).lean().exec();
 	const notifications = await NotificationModel.find({ recipient: cid }).lean().exec();
-	const solos = await SoloEndorsementModel.find({
+	const solos = await SoloEndorsementModel.findWithDeleted({
 		$or: [{ studentCid: cid }, { instructorCid: cid }],
 	})
 		.lean()
 		.exec();
-	const trainingRequests = await TrainingRequestModel.find({
+	const trainingRequests = await TrainingRequestModel.findWithDeleted({
 		$or: [{ studentCid: cid }, { instructorCid: cid }],
 	})
 		.lean()
 		.exec();
-	const trainingSessions = await TrainingSessionModel.find({
+	const trainingSessions = await TrainingSessionModel.findWithDeleted({
 		$or: [{ studentCid: cid }, { instructorCid: cid }],
 	})
 		.select('-insNotes')
 		.lean()
 		.exec();
 
-	const visitApplications = await VisitApplicationModel.find({ cid: cid }).lean().exec();
+	const visitApplications = await VisitApplicationModel.findWithDeleted({ cid: cid }).lean().exec();
 
 	const filename = `${cid}-${Date.now()}.tar.gz`;
 
@@ -389,7 +392,7 @@ router.delete(
 				throwBadRequestException('Invalid CID');
 			}
 
-			const user = await UserModel.findOne({ cid: req.params['cid'] }).exec();
+			const user = await UserModel.findOneWithDeleted({ cid: req.params['cid'] }).exec();
 			if (!user) {
 				throwNotFoundException('User Not Found');
 			}
@@ -409,8 +412,11 @@ router.delete(
 
 			await DownloadModel.updateMany({ author: user.cid }, { $set: { author: -2 } }).exec();
 
-			await EventModel.updateMany({ createdBy: user.cid }, { $set: { createdBy: -2 } }).exec();
-			await EventModel.updateMany(
+			await EventModel.updateManyWithDeleted(
+				{ createdBy: user.cid },
+				{ $set: { createdBy: -2 } },
+			).exec();
+			await EventModel.updateManyWithDeleted(
 				{ 'signups.cid': user.cid },
 				{
 					$pull: {
@@ -420,7 +426,7 @@ router.delete(
 					},
 				},
 			).exec();
-			await EventModel.updateMany(
+			await EventModel.updateManyWithDeleted(
 				{ 'positions.takenBy': user.cid },
 				{
 					$set: {
@@ -435,14 +441,17 @@ router.delete(
 				},
 			).exec();
 
-			await ExamModel.updateMany({ createdBy: user.cid }, { $set: { createdBy: -2 } }).exec();
+			await ExamModel.updateManyWithDeleted(
+				{ createdBy: user.cid },
+				{ $set: { createdBy: -2 } },
+			).exec();
 
 			await ExamAttemptModel.deleteMany({ student: user.cid }).exec();
 
 			// Feedback *about* the erased user is destroyed outright (hard delete) per the erasure request.
 			await FeedbackModel.deleteMany({ controllerCid: user.cid }).exec();
 			// Feedback the user *submitted* is retained but stripped of every identifying field, not just the CID.
-			await FeedbackModel.updateMany(
+			await FeedbackModel.updateManyWithDeleted(
 				{ submitter: user.cid },
 				{
 					$set: {
@@ -453,31 +462,34 @@ router.delete(
 					},
 				},
 			).exec();
-			await FeedbackModel.updateMany(
+			await FeedbackModel.updateManyWithDeleted(
 				{ reviewerCid: user.cid },
 				{ $set: { reviewerCid: -2 } },
 			).exec();
 
-			await NewsModel.updateMany({ createdBy: user.cid }, { $set: { createdBy: -2 } }).exec();
+			await NewsModel.updateManyWithDeleted(
+				{ createdBy: user.cid },
+				{ $set: { createdBy: -2 } },
+			).exec();
 
 			await NotificationModel.deleteMany({ recipient: user.cid }).exec();
 
 			await PilotOnlineModel.deleteMany({ cid: user.cid }).exec();
 
 			await SoloEndorsementModel.deleteMany({ studentCid: user.cid }).exec();
-			await SoloEndorsementModel.updateMany(
+			await SoloEndorsementModel.updateManyWithDeleted(
 				{ instructorCid: user.cid },
 				{ $set: { instructorCid: -2 } },
 			).exec();
 
 			await TrainingRequestModel.deleteMany({ studentCid: user.cid }).exec();
-			await TrainingRequestModel.updateMany(
+			await TrainingRequestModel.updateManyWithDeleted(
 				{ instructorCid: user.cid },
 				{ $set: { instructorCid: -2 } },
 			).exec();
 
 			await TrainingSessionModel.deleteMany({ $or: [{ studentCid: user.cid }] }).exec();
-			await TrainingSessionModel.updateMany(
+			await TrainingSessionModel.updateManyWithDeleted(
 				{ instructorCid: user.cid },
 				{ $set: { instructorCid: -2 } },
 			).exec();
@@ -489,7 +501,7 @@ router.delete(
 				{ $set: { instructorCid: -1, assignedDate: null } },
 			).exec();
 
-			const staffingRequests = await StaffingRequestModel.find({ email: user.email })
+			const staffingRequests = await StaffingRequestModel.findWithDeleted({ email: user.email })
 				.select('_id accepted')
 				.lean()
 				.exec();
@@ -501,7 +513,7 @@ router.delete(
 			await releaseStaffingSlotsForCid(user.cid);
 
 			await StaffingRequestModel.deleteMany({ email: user.email, accepted: false }).exec();
-			await StaffingRequestModel.updateMany(
+			await StaffingRequestModel.updateManyWithDeleted(
 				{ email: user.email },
 				{ $set: { name: 'Deleted User', email: 'deleted@user.invalid' } },
 			).exec();
