@@ -1,18 +1,23 @@
 import { type AxiosResponse } from 'axios';
-import { getCacheInstance } from '../../app.js';
-import { throwInternalServerErrorException } from '../../helpers/errors.js';
-import { clearCachePrefix } from '../../helpers/redis.js';
+import {
+	throwBadRequestException,
+	throwInternalServerErrorException,
+} from '../../helpers/errors.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
+import { RoleModel, type IRole } from '../../models/role.js';
 import { UserModel, type ICertificationDate, type IUser } from '../../models/user.js';
 
-export async function checkOI(user: IUser) {
+const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+export async function checkOI(user: IUser): Promise<string | null> {
 	try {
-		if (!user) return '';
+		if (!user) return null;
 
 		const oi = await UserModel.find({ deletedAt: null, member: true })
 			.select('oi cid')
 			.lean()
-			.cache('5 minutes', 'operating-initials')
+			.cache('5 minutes', 'operating-initials-cid')
 			.exec();
 
 		if (user.oi) {
@@ -33,58 +38,114 @@ export async function checkOI(user: IUser) {
 			oi.map((oi) => oi.oi || '').filter((oi) => oi !== ''),
 		);
 
-		await getCacheInstance().clear('operating-initials');
+		await clearCacheKey('operating-initials-cid');
 		return assignedOi;
 	} catch (e) {
 		throwInternalServerErrorException(`${e}`);
 	}
 }
 
-export function generateOperatingInitials(fname: string, lname: string, usedOi: string[]): string {
-	let operatingInitials = '';
+const MAX_OI_ATTEMPTS = 3;
+
+export function isDuplicateOiError(e: unknown): boolean {
+	if (typeof e !== 'object' || e === null) return false;
+
+	const { code, keyPattern } = e as { code?: number; keyPattern?: Record<string, unknown> };
+
+	return code === 11000 && !!keyPattern && Object.hasOwn(keyPattern, 'oi');
+}
+
+export async function createWithUniqueOi<T>(
+	user: Pick<IUser, 'fname' | 'lname'>,
+	create: (oi: string) => Promise<T>,
+): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		const oi = await checkOI({ ...user, oi: '' } as IUser);
+		if (!oi) {
+			throwInternalServerErrorException('Unable to generate operating initials');
+		}
+
+		try {
+			return await create(oi);
+		} catch (e) {
+			if (!isDuplicateOiError(e) || attempt >= MAX_OI_ATTEMPTS) throw e;
+			await clearCacheKey('operating-initials-cid');
+		}
+	}
+}
+
+export async function saveWithUniqueOi(user: IUser, save: () => Promise<unknown>): Promise<void> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await save();
+			return;
+		} catch (e) {
+			if (!isDuplicateOiError(e) || attempt >= MAX_OI_ATTEMPTS) throw e;
+
+			user.oi = '';
+			await clearCacheKey('operating-initials-cid');
+			const oi = await checkOI(user);
+			if (!oi) {
+				throwInternalServerErrorException('Unable to generate operating initials');
+			}
+			user.oi = oi;
+		}
+	}
+}
+
+export function generateOperatingInitials(
+	fname: string,
+	lname: string,
+	usedOi: string[],
+): string | null {
+	const used = new Set(usedOi);
 	const MAX_TRIES = 10;
 
 	// First initial Last initial
-	operatingInitials = `${fname.charAt(0).toUpperCase()}${lname.charAt(0).toUpperCase()}`;
+	const firstLast = `${fname.charAt(0).toUpperCase()}${lname.charAt(0).toUpperCase()}`;
 
-	if (!usedOi.includes(operatingInitials)) {
-		return operatingInitials;
+	if (!used.has(firstLast)) {
+		return firstLast;
 	}
 
 	// Last initial First initial
-	operatingInitials = `${lname.charAt(0).toUpperCase()}${fname.charAt(0).toUpperCase()}`;
+	const lastFirst = `${lname.charAt(0).toUpperCase()}${fname.charAt(0).toUpperCase()}`;
 
-	if (!usedOi.includes(operatingInitials)) {
-		return operatingInitials;
+	if (!used.has(lastFirst)) {
+		return lastFirst;
 	}
 
 	// Combine first name and last name, start looking for any available OIs.
 	const chars = `${lname.toUpperCase()}${fname.toUpperCase()}`;
 
-	let tries = 0;
-
-	do {
-		operatingInitials = random(chars, 2);
-		tries++;
-	} while (usedOi.includes(operatingInitials) || tries > MAX_TRIES);
-
-	if (!usedOi.includes(operatingInitials)) {
-		return operatingInitials;
+	for (let tries = 0; tries < MAX_TRIES; tries++) {
+		const operatingInitials = random(chars, 2);
+		if (!used.has(operatingInitials)) {
+			return operatingInitials;
+		}
 	}
 
 	// Pick any available two letters in the alphabet to find available OIs.
-	tries = 0;
-
-	do {
-		operatingInitials = random('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 2);
-		tries++;
-	} while (usedOi.includes(operatingInitials) || tries > MAX_TRIES);
-
-	if (!usedOi.includes(operatingInitials)) {
-		return operatingInitials;
+	for (let tries = 0; tries < MAX_TRIES; tries++) {
+		const operatingInitials = random(ALPHABET, 2);
+		if (!used.has(operatingInitials)) {
+			return operatingInitials;
+		}
 	}
 
-	return operatingInitials;
+	// Deterministic sweep of the full two-letter space, so we only give up when
+	// every possible operating initials pair is genuinely taken.
+	for (const first of ALPHABET) {
+		for (const second of ALPHABET) {
+			const operatingInitials = `${first}${second}`;
+			if (!used.has(operatingInitials)) {
+				return operatingInitials;
+			}
+		}
+	}
+
+	// No OI available. Callers must fail loudly rather than reuse an existing OI.
+	return null;
 }
 
 const random = (str: string, len: number) => {
@@ -95,6 +156,8 @@ const random = (str: string, len: number) => {
 	return ret;
 };
 
+// Additive by design: certs are granted on rating change but never revoked.
+// Controllers are not demoted and GND/TWR/APP are never removed.
 export function grantCerts(
 	rating: number,
 	certificationDate: ICertificationDate[],
@@ -139,11 +202,62 @@ export function grantCerts(
 }
 
 export async function clearUserCache(id: number) {
-	clearCachePrefix('user-');
-	clearCachePrefix('users-');
-	await getCacheInstance().clear('users');
-	await getCacheInstance().clear('discord-users');
-	await getCacheInstance().clear(`auth-${id}`);
+	await clearCachePrefix('user');
+	await clearCacheKey('staff-users');
+	await clearCacheKey('discord-users');
+	await clearCacheKey(`auth-${id}`);
+	await clearCachePrefix('stats');
+}
+
+export type RoleRecord = Pick<
+	IRole,
+	'code' | 'order' | 'name' | 'class' | 'description' | 'grantedBy'
+>;
+
+export async function getRoles(): Promise<RoleRecord[]> {
+	return RoleModel.find().sort({ order: 'asc' }).lean().cache('10 minutes', 'roles').exec();
+}
+
+export function sanitizeRoleCodes(input: unknown, roles: RoleRecord[]): string[] {
+	if (!Array.isArray(input)) {
+		throwBadRequestException('Roles must be an array');
+	}
+
+	const known = new Set(roles.map((role) => role.code));
+	const codes: string[] = [];
+
+	for (const code of input) {
+		if (typeof code !== 'string' || !known.has(code)) {
+			throwBadRequestException(`Unknown role: ${code}`);
+		}
+
+		if (!codes.includes(code)) {
+			codes.push(code);
+		}
+	}
+
+	return codes;
+}
+
+// Management may assign any role. Everyone else may only assign or remove roles
+// that list one of their own role codes in `grantedBy`.
+export async function assignableRoleCodes(
+	caller: IUser,
+	knownRoles?: RoleRecord[],
+): Promise<Set<string>> {
+	const roles = knownRoles ?? (await getRoles());
+
+	if (caller.isManagement) {
+		return new Set(roles.map((role) => role.code));
+	}
+
+	const held = new Set(caller.roleCodes ?? []);
+
+	return new Set(
+		roles
+			.filter((role) => (role.grantedBy ?? []).some((grantedBy) => held.has(grantedBy)))
+			.map((role) => role.code),
+	);
 }
 
 interface IVatusaHistoryResponse {

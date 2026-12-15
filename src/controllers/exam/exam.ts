@@ -1,18 +1,20 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { body, validationResult } from 'express-validator';
-import { isValidObjectId } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
+import { Types, isValidObjectId } from 'mongoose';
 import {
 	throwBadRequestException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
-import { clearCachePrefix } from '../../helpers/redis.js';
+import { sanitizeTitle, stripTags } from '../../helpers/html.js';
+import { RETAKE_WINDOW_MS } from '../../helpers/exam.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
 import { isInstructorAssistant, isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { ExamModel } from '../../models/exam.js';
 import { ExamAttemptModel } from '../../models/examAttempt.js';
+import type { IQuestion } from '../../models/examQuestion.js';
 import { NotificationModel } from '../../models/notification.js';
 import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
@@ -39,6 +41,7 @@ const createExamValidation = [
 		.withMessage('Question text is required')
 		.isLength({ max: 400 })
 		.withMessage('Question text should not exceed 400 characters'),
+	body('isActive').optional().isBoolean().toBoolean().withMessage('isActive must be a boolean'),
 	body('questions.*.isActive').isBoolean().toBoolean().withMessage('isActive must be a boolean'),
 	body('questions.*.options.*.text')
 		.notEmpty()
@@ -52,16 +55,19 @@ const createExamValidation = [
 		.withMessage('isCorrect must be a boolean'),
 	// Custom validation logic here
 	(req: Request, res: Response, next: NextFunction) => {
-		const questions = req.body.questions || [];
+		const questions = req.body?.questions ?? [];
 		const errors: string[] = [];
 
-		questions.forEach((question: { options: any[] }, index: number) => {
-			if (!question.options || question.options.length < 2) {
+		if (!Array.isArray(questions)) {
+			return res.status(status.BAD_REQUEST).json('Questions must be an array');
+		}
+
+		questions.forEach((question: { options?: { isCorrect?: unknown }[] }, index: number) => {
+			if (!Array.isArray(question?.options) || question.options.length < 2) {
 				errors.push(`Question ${index + 1}: questions must at least two options`);
+				return;
 			}
-			const correctOptions = question.options.filter(
-				(option: { isCorrect: unknown }) => option.isCorrect,
-			);
+			const correctOptions = question.options.filter((option) => option.isCorrect);
 			if (correctOptions.length < 1) {
 				errors.push(`Question ${index + 1}: questions must have at least one correct option`);
 			}
@@ -83,12 +89,13 @@ router.get(
 	isTrainingStaff,
 	async (_req: Request, res: Response, next: NextFunction) => {
 		try {
-			// Fetch all exams, populate createdBy, and exclude questions
+			// Fetch all exams, populate user/certification; questions are excluded to keep the answer key private
 			const exams = await ExamModel.find({ deleted: false })
+				.select('-questions')
 				.populate('user', 'fname lname')
 				.populate('certification', 'name')
 				.lean({ virtuals: true })
-				.cache('10 minutes', 'exams')
+				.cache('10 minutes', 'exams-list')
 				.exec();
 
 			return res.status(status.OK).json(exams);
@@ -105,6 +112,7 @@ router.post(
 	createExamValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -116,15 +124,15 @@ router.post(
 			}
 
 			const exam = await ExamModel.create({
-				title: req.body.title,
+				title: sanitizeTitle(req.body.title),
 				description: req.body.description,
 				certCode: req.body.certCode,
 				questions: req.body.questions,
-				createdBy: req.user.cid,
+				createdBy: user.cid,
 				isActive: true,
 			});
 
-			await getCacheInstance().clear('exams');
+			await clearCacheKey('exams-list');
 
 			return res.status(status.CREATED).json({ examId: exam.id });
 		} catch (e) {
@@ -140,6 +148,7 @@ router.patch(
 	createExamValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { id } = req.params;
 
 			if (!isValidObjectId(id)) {
@@ -162,17 +171,17 @@ router.patch(
 				throwNotFoundException('Exam Not Found');
 			}
 
-			exam.title = req.body.title;
+			exam.title = sanitizeTitle(req.body.title);
 			exam.description = req.body.description;
 			exam.certCode = req.body.certCode;
 			exam.questions = req.body.questions;
-			exam.isActive = req.body.isActive;
-			exam.createdBy = req.user.cid;
+			exam.isActive = req.body.isActive ?? exam.isActive;
+			exam.createdBy = user.cid;
 
 			const updated = await exam.save();
 
-			await getCacheInstance().clear(`exam-${id}`);
-			await getCacheInstance().clear(`exams`);
+			await clearCachePrefix(`exam-${id}`);
+			await clearCacheKey('exams-list');
 
 			return res.status(status.OK).json({ message: 'Exam updated successfully', exam: updated });
 		} catch (e) {
@@ -187,39 +196,43 @@ router.post(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { id } = req.params;
 
 			if (!isValidObjectId(id)) {
 				throwBadRequestException('Invalid exam ID');
 			}
 
-			if (req.user.cid === Number(req.body.cid) && !req.user.isSeniorStaff) {
+			const cid = Number(req.body.cid);
+			if (!Number.isInteger(cid) || cid <= 0) {
+				throwBadRequestException('Invalid Student CID.');
+			}
+
+			if (user.cid === cid && !user.isSeniorStaff) {
 				throwForbiddenException('Cannot assign exam to self.');
 			}
 
-			const exam = await ExamModel.findById(id)
-				.populate('questions')
-				.cache('10 minutes', `exam-${id}`)
-				.exec();
-			if (!exam) {
+			const exam = await ExamModel.findById(id).cache('10 minutes', `exam-${id}-questions`).exec();
+			if (!exam || exam.deleted === true || !exam.isActive) {
 				throwNotFoundException('Exam Not Found');
 			}
 
-			const student = await UserModel.findOne({ cid: req.body.cid }).exec();
+			const student = await UserModel.findOne({ cid }).exec();
 			if (!student) {
 				throwBadRequestException('Student Not Found');
 			}
 
-			const attempts = await ExamAttemptModel.find({ examId: id, student: student.cid })
+			const attempts = await ExamAttemptModel.find({ examId: id, student: cid })
+				.sort({ attemptNumber: 'desc' })
 				.lean({ virtuals: true })
 				.exec();
+
+			const activeAttempts = attempts.filter((attempt) => attempt.deleted !== true);
 			if (
-				attempts.length > 0 &&
-				attempts.some(
+				activeAttempts.length > 0 &&
+				activeAttempts.some(
 					(attempt) =>
-						(attempt.endTime &&
-							attempt.endTime.getTime() >= Date.now() - 25 * 60 * 60 * 1000 &&
-							attempt.status !== 'timed_out') ||
+						(attempt.endTime && attempt.endTime.getTime() >= Date.now() - RETAKE_WINDOW_MS) ||
 						!attempt.isComplete,
 				)
 			) {
@@ -229,33 +242,65 @@ router.post(
 			}
 
 			const availableQuestions = exam.questions.filter((q) => q.isActive);
+			if (availableQuestions.length === 0) {
+				throwBadRequestException('This exam has no active questions');
+			}
 
-			const attempt = await ExamAttemptModel.create({
-				examId: exam._id,
-				student: req.body.cid,
-				questionOrder: shuffleArray(availableQuestions),
-				responses: [],
-				attemptNumber: attempts.length + 1,
-				status: 'not_started',
-			});
+			const questionOrder = shuffleQuestions(availableQuestions);
+			let attemptId: Types.ObjectId | undefined;
+
+			for (let retry = 0; retry < 5; retry++) {
+				const latest = await ExamAttemptModel.findOneWithDeleted({ examId: id, student: cid })
+					.sort({ attemptNumber: -1 })
+					.select('attemptNumber')
+					.lean()
+					.exec();
+
+				try {
+					const attempt = await ExamAttemptModel.create({
+						examId: exam._id,
+						student: cid,
+						questionOrder,
+						responses: [],
+						attemptNumber: (latest?.attemptNumber ?? 0) + 1,
+						status: 'not_started',
+						startTime: new Date(),
+					});
+					attemptId = attempt._id;
+					break;
+				} catch (e) {
+					if ((e as { code?: number }).code !== 11000) throw e;
+
+					const keyPattern = (e as { keyPattern?: Record<string, unknown> }).keyPattern;
+					if (keyPattern && !('attemptNumber' in keyPattern)) {
+						throwBadRequestException('Student already has an outstanding attempt for this exam');
+					}
+
+					if (retry === 4) throw e;
+				}
+			}
+
+			if (!attemptId) {
+				throw new Error('Could Not Allocate Exam Attempt Number.');
+			}
 
 			await NotificationModel.create({
 				recipient: student.cid,
 				title: 'New Exam Assigned',
-				content: `You have been assigned the <b>${exam.title}</b> exam.`,
+				content: `You have been assigned the <b>${sanitizeTitle(exam.title)}</b> exam.`,
 				link: `/dash/training/exams`,
 			});
 
-			clearCachePrefix(`notifications-${student.cid}`);
+			await clearCachePrefix(`notifications-${student.cid}`);
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: student.cid,
-				action: `%b assigned exam ${exam.title} to %a`,
+				action: `%b assigned exam ${stripTags(exam.title)} to %a`,
 				actionType: ACTION_TYPE.ASSIGN_EXAM,
 			});
 
-			return res.status(status.CREATED).json(attempt._id);
+			return res.status(status.CREATED).json(attemptId);
 		} catch (e) {
 			return next(e);
 		}
@@ -297,9 +342,7 @@ router.delete(
 				throwBadRequestException('Invalid ID');
 			}
 
-			const deletedExam = await ExamModel.findById(req.params['id'])
-				.cache('10 minutes', `exam-${req.params['id']}`)
-				.exec();
+			const deletedExam = await ExamModel.findById(req.params['id']).exec();
 
 			if (!deletedExam) {
 				throwNotFoundException('Exam Not Found');
@@ -318,31 +361,23 @@ router.delete(
 
 export default router;
 
-const shuffleArray = <T>(array: T[]): T[] => {
-	const shuffled = [...array];
-	for (let i = shuffled.length - 1; i > 0; i--) {
+const shuffle = <T>(array: T[]): T[] => {
+	const result = [...array];
+	for (let i = result.length - 1; i > 0; i--) {
 		const j = Math.floor(Math.random() * (i + 1));
+		const item = result[i]!;
+		result[i] = result[j]!;
+		result[j] = item;
+	}
+	return result;
+};
 
-		const itemI = shuffled[i]!;
-		const itemJ = shuffled[j]!;
-
-		// Shuffle options too if not T/F
-		if (itemI && typeof itemI === 'object' && 'options' in itemI) {
-			const obj = itemI as any; // Cast to access dynamic property
-			if (Array.isArray(obj.options) && obj.options.length > 2) {
-				obj.options = shuffleArray(obj.options);
-			}
+const shuffleQuestions = (questions: IQuestion[]): IQuestion[] => {
+	const shuffled = shuffle(questions);
+	for (const question of shuffled) {
+		if (question.options.length > 2) {
+			question.options = shuffle(question.options);
 		}
-
-		if (itemJ && typeof itemJ === 'object' && 'options' in itemJ) {
-			const obj = itemJ as any;
-			if (Array.isArray(obj.options) && obj.options.length > 2) {
-				obj.options = shuffleArray(obj.options);
-			}
-		}
-
-		shuffled[i] = itemJ;
-		shuffled[j] = itemI;
 	}
 	return shuffled;
 };

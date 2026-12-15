@@ -6,6 +6,9 @@ export interface IRole extends Document {
 	name: string;
 	class: string;
 	description: string;
+	// Role codes whose holders may assign or remove this role. Management
+	// (atm/datm) bypasses this list entirely.
+	grantedBy: string[];
 }
 
 const RoleSchema = new Schema<IRole>({
@@ -14,6 +17,7 @@ const RoleSchema = new Schema<IRole>({
 	name: { type: String, required: true },
 	class: { type: String, required: true, index: true },
 	description: { type: String, required: true },
+	grantedBy: { type: [String], required: true, default: [] },
 });
 
 export const RoleModel = model<IRole>('Role', RoleSchema);

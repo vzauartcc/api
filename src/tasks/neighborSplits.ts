@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type { Redis } from 'ioredis';
 import { ZMP_High, ZMP_Low } from '../controllers/split/geojson.js';
+import { deleteByPattern } from '../helpers/redis.js';
 
 interface ZMPSplit {
 	type: string;
@@ -90,17 +91,21 @@ export async function getNeighborSplits(redis: Redis) {
 		const { data: zobSplit } = await axios.get<ZOBSplit>(
 			'https://clevelandcenter.org/api/public/splits',
 		);
-		if (Array.isArray(zobSplit.data) && zobSplit.data.length > 1) {
-			const entries: string[] = [];
-			zobSplit.data.forEach((position) => {
-				position.splits.forEach((sector) => {
-					entries.push(
-						`split:c:${sector.replaceAll('ZOB', '')}`,
-						position.callsign.replaceAll('CLE_', '').replaceAll('_CTR', ''),
-					);
+		if (Array.isArray(zobSplit.data)) {
+			if (zobSplit.data.length > 1) {
+				const entries: string[] = [];
+				zobSplit.data.forEach((position) => {
+					position.splits.forEach((sector) => {
+						entries.push(
+							`split:c:${sector.replaceAll('ZOB', '')}`,
+							position.callsign.replaceAll('CLE_', '').replaceAll('_CTR', ''),
+						);
+					});
 				});
-			});
-			await msetWithTtl(redis, entries);
+				await msetWithTtl(redis, entries);
+			} else {
+				await deleteByPattern(redis, 'split:c:*');
+			}
 		}
 	} catch (e) {
 		console.error('error fetching zob split', e instanceof Error ? e.message : e);
@@ -121,6 +126,7 @@ export async function getNeighborSplits(redis: Redis) {
 				const entries: string[] = [];
 				zidSplit.groups.forEach((g) => {
 					const owner = g.name.replace(/\D/g, '');
+					if (owner === '') return;
 
 					g.areas.forEach((a) => {
 						if (a.category !== 'Center') return;
@@ -153,47 +159,5 @@ export async function getNeighborSplits(redis: Redis) {
 		await msetWithTtl(redis, entries);
 	} catch (e) {
 		console.error('error fetching zkc split', e instanceof Error ? e.message : e);
-	}
-}
-
-export async function clearNeighborSplits(redis: Redis) {
-	try {
-		const keys = await redis.keys(`split:c:*`);
-
-		if (keys.length > 0) {
-			await redis.del(keys);
-		}
-	} catch (e) {
-		console.error('error clearing zob split', e instanceof Error ? e.message : e);
-	}
-
-	try {
-		const keys = await redis.keys(`split:i:*`);
-
-		if (keys.length > 0) {
-			await redis.del(keys);
-		}
-	} catch (e) {
-		console.error('error clearing zid split', e instanceof Error ? e.message : e);
-	}
-
-	try {
-		const keys = await redis.keys(`split:k:*`);
-
-		if (keys.length > 0) {
-			await redis.del(keys);
-		}
-	} catch (e) {
-		console.error('error clearing zkc split', e instanceof Error ? e.message : e);
-	}
-
-	try {
-		const keys = await redis.keys(`split:p:*`);
-
-		if (keys.length > 0) {
-			await redis.del(keys);
-		}
-	} catch (e) {
-		console.error('error clearing zmp split', e instanceof Error ? e.message : e);
 	}
 }

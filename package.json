@@ -13,7 +13,7 @@
 	],
 	"scripts": {
 		"lint": "eslint . --fix",
-		"format": "prettier --write .",
+		"format": "oxfmt",
 		"dev": "npx tsx watch --clear-screen=false --exclude '**/*.!(ts)' --import ./src/instrument.ts src/app.ts",
 		"type-check": "npx tsc --noEmit",
 		"build": "tsc && cp -R src/email dist/email",
@@ -71,10 +71,8 @@
 		"@typescript-eslint/eslint-plugin": "^8.45.0",
 		"@typescript-eslint/parser": "^8.45.0",
 		"eslint": "^9.36.0",
-		"eslint-config-prettier": "^10.1.8",
-		"eslint-plugin-prettier": "^5.5.4",
 		"globals": "^16.4.0",
-		"prettier": "^3.6.2",
+		"oxfmt": "^0.81.0",
 		"ts-node": "^10.9.2",
 		"typescript": "^5.9.3",
 		"typescript-eslint": "^8.72.1"

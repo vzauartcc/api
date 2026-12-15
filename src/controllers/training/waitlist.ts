@@ -4,12 +4,12 @@ import { isValidObjectId } from 'mongoose';
 import discord from '../../helpers/discord.js';
 import {
 	throwBadRequestException,
+	throwConflictException,
 	throwNotFoundException,
-	throwTooManyRequestsException,
 } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { isMember, isSeniorStaff, isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { TrainingRequestMilestoneModel as TrainingMilestoneModel } from '../../models/trainingMilestone.js';
 import { TrainingWaitlistModel } from '../../models/trainingWaitlist.js';
@@ -18,13 +18,45 @@ import status from '../../types/status.js';
 
 const router = Router();
 
+// Notes are training staff only. Stripping happens after the cache read so cached
+// entries stay role-agnostic.
+function withoutNotes<T extends object>(rows: T[], user: IUser): T[] {
+	if (user.isTrainingStaff) {
+		return rows;
+	}
+
+	return rows.map((row) => {
+		const { notes: _notes, ...rest } = row as { notes?: unknown };
+		return rest as T;
+	});
+}
+
+function requireMilestoneCode(value: unknown): string {
+	if (typeof value !== 'string' || value === '') {
+		throwBadRequestException('Invalid milestone');
+	}
+
+	return value;
+}
+
 const createValidation = [
-	body('certification').trim().notEmpty().withMessage('Milestone is required'),
+	body('certification')
+		.isString()
+		.withMessage('Milestone must be a string')
+		.trim()
+		.notEmpty()
+		.withMessage('Milestone is required'),
 	body('availability')
 		.isArray()
 		.withMessage('Availability is required')
 		.isLength({ min: 1 })
 		.withMessage('At least one availability option is required'),
+	body('availability.*')
+		.isString()
+		.withMessage('Availability options must be strings')
+		.trim()
+		.isLength({ min: 1, max: 64 })
+		.withMessage('Availability options must be between 1 and 64 characters'),
 ];
 
 const createPatchValidation = [
@@ -44,7 +76,8 @@ const createManualValidation = [
 
 router.get('/', getUser, isMember, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		let waitlist = await TrainingWaitlistModel.find({})
+		const authUser = requireUser(req);
+		const waitlist = await TrainingWaitlistModel.find({})
 			.sort({ createdAt: 'asc' })
 			.populate([
 				{
@@ -62,14 +95,7 @@ router.get('/', getUser, isMember, async (req: Request, res: Response, next: Nex
 			.cache('10 minutes', 'waitlist')
 			.exec();
 
-		if (!req.user.isSeniorStaff) {
-			waitlist = waitlist.map((i: any) => {
-				delete i.notes;
-				return i;
-			});
-		}
-
-		return res.status(status.OK).json(waitlist);
+		return res.status(status.OK).json(withoutNotes(waitlist, authUser));
 	} catch (e) {
 		return next(e);
 	}
@@ -82,6 +108,7 @@ router.post(
 	createValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -92,7 +119,8 @@ router.post(
 				);
 			}
 
-			const certification = await TrainingMilestoneModel.findOne({ code: req.body.certification })
+			const code = requireMilestoneCode(req.body.certification);
+			const certification = await TrainingMilestoneModel.findOne({ code, isActive: true })
 				.lean()
 				.exec();
 
@@ -100,28 +128,30 @@ router.post(
 				throwNotFoundException('Milestone Not Found');
 			}
 
-			const existing = await TrainingWaitlistModel.find({ studentCid: req.user.cid }).lean().exec();
+			try {
+				await TrainingWaitlistModel.create({
+					studentCid: user.cid,
+					instructorCid: -1,
+					certCode: certification.code,
+					availability: req.body.availability,
+					notes: '',
+				});
+			} catch (e: any) {
+				if (e?.code !== 11000) {
+					throw e;
+				}
 
-			if (existing && existing.length > 0) {
-				throwTooManyRequestsException('You are already on the waitlist');
+				throwConflictException('You are already on the waitlist');
 			}
-
-			await TrainingWaitlistModel.create({
-				studentCid: req.user.cid,
-				instructorCid: -1,
-				certCode: certification.code,
-				availability: req.body.availability,
-				notes: '',
-			});
 
 			await DossierModel.create({
 				affected: -1,
-				by: req.user.cid,
+				by: user.cid,
 				action: '%b joined the training waitlist.',
 				actionType: ACTION_TYPE.CREATE_WAITLIST_SIGNUP,
 			});
 
-			clearCachePrefix('waitlist');
+			await clearCachePrefix('waitlist');
 
 			return res.status(status.CREATED).json();
 		} catch (e) {
@@ -137,6 +167,7 @@ router.post(
 	createManualValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -157,37 +188,39 @@ router.post(
 				throwBadRequestException('Instructor not found');
 			}
 
-			const certification = await TrainingMilestoneModel.findOne({
-				code: req.body.certification,
-			})
+			const code = requireMilestoneCode(req.body.certification);
+			const certification = await TrainingMilestoneModel.findOne({ code, isActive: true })
 				.lean()
 				.exec();
 			if (!certification) {
 				throwBadRequestException('Milestone not found');
 			}
 
-			const existing = await TrainingWaitlistModel.find({ studentCid: student.cid }).lean().exec();
-			if (existing.length > 0) {
+			try {
+				await TrainingWaitlistModel.create({
+					studentCid: student.cid,
+					instructorCid: req.body.instructor,
+					assignedDate: +req.body.instructor !== -1 ? new Date() : null,
+					certCode: certification.code,
+					availability: req.body.availability,
+					notes: req.body.notes || '',
+				});
+			} catch (e: any) {
+				if (e?.code !== 11000) {
+					throw e;
+				}
+
 				throwBadRequestException('Student already waitlisted');
 			}
 
-			await TrainingWaitlistModel.create({
-				studentCid: student.cid,
-				instructorCid: req.body.instructor,
-				assignedDate: +req.body.instructor !== -1 ? new Date() : null,
-				certCode: certification.code,
-				availability: req.body.availability,
-				notes: req.body.notes || '',
-			});
-
 			await DossierModel.create({
 				affected: student.cid,
-				by: req.user.cid,
+				by: user.cid,
 				action: '%a was added to the training waitlist by %b',
 				actionType: ACTION_TYPE.MANUAL_WAITLIST_SIGNUP,
 			});
 
-			clearCachePrefix('waitlist');
+			await clearCachePrefix('waitlist');
 
 			if (student?.discord) {
 				if (Number(req.body.instructor) > 0) {
@@ -200,7 +233,7 @@ router.post(
 						}),
 					);
 				}
-			} else {
+			} else if (Number(req.body.instructor) > 0) {
 				await discord.sendMessage('1107470185218199562', {
 					content: `<@&1215950778120933467> ${student.name}'s Discord account is not linked. Automatic training roles not applied.`,
 				});
@@ -220,6 +253,7 @@ router.patch(
 	createPatchValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (
 				!req.params['id'] ||
 				req.params['id'] === 'undefined' ||
@@ -248,9 +282,8 @@ router.patch(
 				throwNotFoundException('Waitlist Entry Not Found');
 			}
 
-			const certification = await TrainingMilestoneModel.findOne({
-				code: req.body.certification,
-			})
+			const code = requireMilestoneCode(req.body.certification);
+			const certification = await TrainingMilestoneModel.findOne({ code, isActive: true })
 				.lean()
 				.exec();
 			if (!certification) {
@@ -265,7 +298,7 @@ router.patch(
 			const oldInstructor = waitlist.instructorCid.toString();
 
 			waitlist.instructorCid = req.body.instructor;
-			waitlist.certCode = req.body.certification;
+			waitlist.certCode = code;
 			waitlist.availability = req.body.availability;
 			waitlist.assignedDate =
 				+req.body.instructor === -1 ? null : waitlist.assignedDate || new Date();
@@ -275,44 +308,45 @@ router.patch(
 
 			await DossierModel.create({
 				affected: waitlist.studentCid,
-				by: req.user.cid,
+				by: user.cid,
 				action: 'Training waitlist signup for %a was updated by %b.',
 				actionType: ACTION_TYPE.EDIT_WAITLIST_SIGNUP,
 			});
 
 			const student = waitlist.student as IUser;
+			const instructorChanged = Number(oldInstructor) !== Number(waitlist.instructorCid);
 
 			if (student?.discord) {
-				if (Number(oldInstructor) === waitlist.instructorCid) return;
+				if (instructorChanged) {
+					if (Number(oldInstructor) > 0) {
+						await req.app.redis.lpush(
+							'dbot:student_assignment',
+							JSON.stringify({
+								studentId: student.discord,
+								instructorCid: Number(oldInstructor),
+								added: false,
+							}),
+						);
+					}
 
-				if (Number(oldInstructor) > 0) {
-					await req.app.redis.lpush(
-						'dbot:student_assignment',
-						JSON.stringify({
-							studentId: student.discord,
-							instructorCid: Number(oldInstructor),
-							added: false,
-						}),
-					);
+					if (Number(waitlist.instructorCid) > 0) {
+						await req.app.redis.lpush(
+							'dbot:student_assignment',
+							JSON.stringify({
+								studentId: student.discord,
+								instructorCid: Number(waitlist.instructorCid),
+								added: true,
+							}),
+						);
+					}
 				}
-
-				if (waitlist.instructorCid > 0) {
-					await req.app.redis.lpush(
-						'dbot:student_assignment',
-						JSON.stringify({
-							studentId: student.discord,
-							instructorCid: waitlist.instructorCid,
-							added: true,
-						}),
-					);
-				}
-			} else {
+			} else if (instructorChanged) {
 				await discord.sendMessage('1107470185218199562', {
 					content: `<@&1215950778120933467> ${student.name}'s Discord account is not linked. Automatic training roles not applied.`,
 				});
 			}
 
-			clearCachePrefix('waitlist');
+			await clearCachePrefix('waitlist');
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -327,6 +361,7 @@ router.delete(
 	isSeniorStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!isValidObjectId(req.params['id'])) {
 				throwBadRequestException('Invalid ID');
 			}
@@ -339,12 +374,12 @@ router.delete(
 
 			await DossierModel.create({
 				affected: waitlist.studentCid,
-				by: req.user.cid,
+				by: user.cid,
 				action: '%b deleted training waitlist signup for %a.',
 				actionType: ACTION_TYPE.DELETE_WAITLIST_SIGNUP,
 			});
 
-			clearCachePrefix('waitlist');
+			await clearCachePrefix('waitlist');
 
 			const student = await UserModel.findOne({ cid: waitlist.studentCid })
 				.select('cid discord')
@@ -369,18 +404,23 @@ router.delete(
 	},
 );
 
-router.get('/instructors', getUser, async (_req: Request, res: Response, next: NextFunction) => {
-	try {
-		const instructors = await UserModel.find({ roleCodes: { $in: ['ins', 'mtr'] } })
-			.select('fname lname cid')
-			.cache('10 minutes', 'waitlist-instructors')
-			.exec();
+router.get(
+	'/instructors',
+	getUser,
+	isMember,
+	async (_req: Request, res: Response, next: NextFunction) => {
+		try {
+			const instructors = await UserModel.find({ roleCodes: { $in: ['ins', 'mtr'] } })
+				.select('fname lname cid')
+				.cache('10 minutes', 'waitlist-instructors')
+				.exec();
 
-		return res.status(status.OK).json(instructors.sort((a, b) => a.cid - b.cid));
-	} catch (e) {
-		return next(e);
-	}
-});
+			return res.status(status.OK).json(instructors.sort((a, b) => a.cid - b.cid));
+		} catch (e) {
+			return next(e);
+		}
+	},
+);
 
 router.get(
 	'/instructor/:cid',
@@ -388,6 +428,7 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const authUser = requireUser(req);
 			if (
 				!req.params['cid'] ||
 				req.params['cid'] === 'undefined' ||
@@ -401,10 +442,11 @@ router.get(
 				.populate('instructor', 'fname lname cid')
 				.populate('certification', 'name code')
 				.sort({ assignedDate: 'desc' })
+				.lean()
 				.cache('10 minutes', `waitlist-instructor-${req.params['cid']}`)
 				.exec();
 
-			return res.status(status.OK).json(waitlist);
+			return res.status(status.OK).json(withoutNotes(waitlist, authUser));
 		} catch (e) {
 			return next(e);
 		}

@@ -45,6 +45,7 @@ projects:
         VATSIM_AUTH_CLIENT_ID: ''
         VATSIM_AUTH_CLIENT_SECRET: ''
         VATSIM_AUTH_ENDPOINT: 'https://auth-dev.vatsim.net'
+        VATSIM_AUTH_REDIRECT_URI: 'http://localhost:8080/login/verify'
         VATUSA_API_KEY: ''
 
       stg:
@@ -67,6 +68,7 @@ projects:
         VATSIM_AUTH_CLIENT_ID: ''
         VATSIM_AUTH_CLIENT_SECRET: ''
         VATSIM_AUTH_ENDPOINT: 'https://auth.vatsim.net'
+        VATSIM_AUTH_REDIRECT_URI: 'https://staging.zauartcc.org/login/verify'
         VATUSA_API_KEY: ''
 
       prd:
@@ -89,4 +91,5 @@ projects:
         VATSIM_AUTH_CLIENT_ID: ''
         VATSIM_AUTH_CLIENT_SECRET: ''
         VATSIM_AUTH_ENDPOINT: 'https://auth.vatsim.net'
+        VATSIM_AUTH_REDIRECT_URI: 'https://zauartcc.org/login/verify'
         VATUSA_API_KEY: ''

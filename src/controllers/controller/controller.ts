@@ -1,16 +1,19 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { body, validationResult } from 'express-validator';
 import { DateTime } from 'luxon';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwConflictException,
+	throwForbiddenException,
 	throwInternalServerErrorException,
 	throwNotFoundException,
 	throwServiceUnavailableException,
 } from '../../helpers/errors.js';
+import { stripTags } from '../../helpers/html.js';
 import { sendMail } from '../../helpers/mailer.js';
 import { getUsersWithPrivacy } from '../../helpers/mongodb.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination } from '../../helpers/validation.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import {
@@ -21,7 +24,7 @@ import {
 	userOrInternal,
 } from '../../middleware/auth.js';
 import internalAuth from '../../middleware/internalAuth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { CertificationModel } from '../../models/certification.js';
 import { ControllerHoursModel } from '../../models/controllerHours.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -30,7 +33,18 @@ import { TrainingWaitlistModel } from '../../models/trainingWaitlist.js';
 import { UserModel, type ICertificationDate, type IUser } from '../../models/user.js';
 import status from '../../types/status.js';
 import absenceRouter from './absence.js';
-import { checkOI, clearUserCache, grantCerts, syncUserHistory } from './utils.js';
+import {
+	assignableRoleCodes,
+	checkOI,
+	clearUserCache,
+	createWithUniqueOi,
+	getRoles,
+	grantCerts,
+	isDuplicateOiError,
+	sanitizeRoleCodes,
+	saveWithUniqueOi,
+	syncUserHistory,
+} from './utils.js';
 import visitRouter from './visitapplications.js';
 
 const router = Router();
@@ -40,7 +54,8 @@ router.use('/visit', visitRouter);
 
 router.get('/', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const allUsers = await getUsersWithPrivacy(req.user, { member: true });
+		const authUser = requireUser(req);
+		const allUsers = await getUsersWithPrivacy(authUser, { member: true });
 
 		const home = allUsers
 			.filter((user) => user.vis === false)
@@ -87,7 +102,7 @@ router.get('/staff', async (_req: Request, res: Response, next: NextFunction) =>
 			.select('fname lname cid roleCodes')
 			.sort({ lname: 'asc', fname: 'asc' })
 			.lean<IUserLean[]>()
-			.cache('10 minutes')
+			.cache('10 minutes', 'staff-users')
 			.exec();
 
 		if (!users) {
@@ -128,7 +143,7 @@ router.get('/staff', async (_req: Request, res: Response, next: NextFunction) =>
 
 router.get('/role', async (_req: Request, res: Response, next: NextFunction) => {
 	try {
-		const roles = await RoleModel.find().lean().cache('5 minutes').exec();
+		const roles = await RoleModel.find().lean().cache('5 minutes', 'roles-list').exec();
 
 		return res.status(status.OK).json(roles);
 	} catch (e) {
@@ -138,7 +153,10 @@ router.get('/role', async (_req: Request, res: Response, next: NextFunction) => 
 
 router.get('/certifications', async (_req: Request, res: Response, next: NextFunction) => {
 	try {
-		const certifications = await CertificationModel.find().lean().cache('10 minutes').exec();
+		const certifications = await CertificationModel.find()
+			.lean()
+			.cache('10 minutes', 'certifications-list')
+			.exec();
 
 		return res.status(status.OK).json(certifications.sort((a, b) => a.order - b.order));
 	} catch (e) {
@@ -165,8 +183,7 @@ router.get('/oi', async (_req: Request, res: Response, next: NextFunction) => {
 });
 
 router.get('/log', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
-	const page = +(req.query['page'] as string) || 1;
-	const limit = +(req.query['limit'] as string) || 20;
+	const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 	const action = +(req.query['action'] as string);
 
 	const actionQuery: Record<string, unknown> = {};
@@ -174,7 +191,9 @@ router.get('/log', getUser, isStaff, async (req: Request, res: Response, next: N
 		actionQuery['actionType'] = action;
 	}
 
-	const amount = await DossierModel.countDocuments(actionQuery).cache('5 minutes').exec();
+	const amount = await DossierModel.countDocuments(actionQuery)
+		.cache('5 minutes', `dossiers-count-${action || 0}`)
+		.exec();
 
 	try {
 		const dossier = await DossierModel.find(actionQuery)
@@ -186,7 +205,7 @@ router.get('/log', getUser, isStaff, async (req: Request, res: Response, next: N
 			.populate('userBy', 'fname lname cid')
 			.populate('userAffected', 'fname lname cid')
 			.lean()
-			.cache()
+			.cache('5 minutes', `dossiers-${action || 0}-${page}-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({ amount, dossier });
@@ -246,7 +265,7 @@ router.get(
 					'Generated IDS Token',
 					'Connected Discord',
 					'Disconnect Discord',
-					'Requested GDRP Data',
+					'Requested GDPR Data',
 					'Erase User Data',
 					'Training Waitlist Signup',
 					'Manual Training Waitlist Signup',
@@ -285,7 +304,7 @@ router.get('/:cid', userOrInternal, async (req: Request, res: Response, next: Ne
 				},
 			);
 		} else {
-			user = await getUsersWithPrivacy(req.user, {
+			user = await getUsersWithPrivacy(requireUser(req), {
 				cid: Number(req.params['cid']),
 			});
 		}
@@ -304,7 +323,9 @@ router.patch(
 	'/:cid/rating',
 	internalAuth,
 	async (req: Request, res: Response, next: NextFunction) => {
-		if (!req.body.rating) {
+		const rating = req.body.rating;
+
+		if (typeof rating !== 'number' || !Number.isInteger(rating) || rating < 0 || rating > 12) {
 			throwBadRequestException('Invalid Rating');
 		}
 
@@ -325,8 +346,8 @@ router.patch(
 				throwNotFoundException('Controller not found');
 			}
 
-			if (user.rating !== req.body.rating) {
-				user.rating = req.body.rating;
+			if (user.rating !== rating) {
+				user.rating = rating;
 
 				const certDates = grantCerts(user.rating, user.certificationDate);
 
@@ -334,12 +355,12 @@ router.patch(
 				user.certificationDate = certDates;
 
 				await user.save();
-				clearUserCache(user.cid);
+				await clearUserCache(user.cid);
 
 				await DossierModel.create({
 					by: -1,
 					affected: req.params['cid'],
-					action: `%a was set as Rating ${req.body.rating} by an external service.`,
+					action: `%a was set as Rating ${rating} by an external service.`,
 					actionType: ACTION_TYPE.SET_RATING,
 				});
 
@@ -376,176 +397,253 @@ interface HoursResponse {
 	activity: ActivityHistory[];
 }
 
-router.get('/stats/:cid', async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		if (
-			!req.params['cid'] ||
-			req.params['cid'] === 'undefined' ||
-			isNaN(Number(req.params['cid']))
-		) {
-			throwBadRequestException('Invalid CID');
-		}
+router.get(
+	'/stats/:cid',
+	userOrInternal,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			if (
+				!req.params['cid'] ||
+				req.params['cid'] === 'undefined' ||
+				isNaN(Number(req.params['cid']))
+			) {
+				throwBadRequestException('Invalid CID');
+			}
 
-		const controllerHours = await ControllerHoursModel.find({ cid: req.params['cid'] })
-			.cache('5 minutes')
-			.exec();
+			const cid = Number(req.params['cid']);
 
-		const hours: HoursResponse = {
-			total: {
-				del: 0,
-				gnd: 0,
-				twr: 0,
-				app: 0,
-				ctr: 0,
-			},
-			sessionCount: controllerHours.length,
-			sessionAvg: 0,
-			activity: [],
-		};
-		const pos: Record<string, PosType> = {
-			del: 'del',
-			gnd: 'gnd',
-			twr: 'twr',
-			dep: 'app',
-			app: 'app',
-			ctr: 'ctr',
-		};
-		const today = DateTime.utc();
+			const [groupedHours, sessionCount] = await Promise.all([
+				ControllerHoursModel.aggregate<{
+					_id: { year: number; month: number; position: string };
+					seconds: number;
+				}>([
+					{ $match: { cid, timeEnd: { $ne: null } } },
+					{
+						$group: {
+							_id: {
+								year: { $year: '$timeStart' },
+								month: { $month: '$timeStart' },
+								position: '$position',
+							},
+							seconds: {
+								$sum: {
+									$divide: [{ $subtract: ['$timeEnd', '$timeStart'] }, 1000],
+								},
+							},
+						},
+					},
+				])
+					.cache('5 minutes', `controller-hours-${cid}`)
+					.exec(),
+				ControllerHoursModel.countDocuments({
+					cid,
+					timeEnd: { $ne: null },
+					position: { $regex: /(del|gnd|twr|dep|app|ctr)$/i },
+				})
+					.cache('5 minutes', `controller-hours-count-${cid}-v2`)
+					.exec(),
+			]);
 
-		const getMonthYearString = (date: DateTime<true> | DateTime<false>) =>
-			date.toFormat('LLL yyyy');
+			const hours: HoursResponse = {
+				total: {
+					del: 0,
+					gnd: 0,
+					twr: 0,
+					app: 0,
+					ctr: 0,
+				},
+				sessionCount,
+				sessionAvg: 0,
+				activity: [],
+			};
+			const pos: Record<string, PosType> = {
+				del: 'del',
+				gnd: 'gnd',
+				twr: 'twr',
+				dep: 'app',
+				app: 'app',
+				ctr: 'ctr',
+			};
+			const today = DateTime.utc();
 
-		for (let i = 0; i < 12; i++) {
-			const theMonth = today.minus({ months: i });
-			const ms = getMonthYearString(theMonth);
+			const getMonthYearString = (date: DateTime<true> | DateTime<false>) =>
+				date.toFormat('LLL yyyy');
+
+			for (let i = 0; i < 12; i++) {
+				const theMonth = today.minus({ months: i });
+				const ms = getMonthYearString(theMonth);
+
+				hours.activity.push({
+					name: ms,
+					month: theMonth.month,
+					year: theMonth.year,
+					del: 0,
+					gnd: 0,
+					twr: 0,
+					app: 0,
+					ctr: 0,
+				});
+			}
 
 			hours.activity.push({
-				name: ms,
-				month: theMonth.month,
-				year: theMonth.year,
+				name: '> 1 year',
+				month: 0,
+				year: 0,
 				del: 0,
 				gnd: 0,
 				twr: 0,
 				app: 0,
 				ctr: 0,
 			});
-		}
 
-		hours.activity.push({
-			name: '> 1 year',
-			month: 0,
-			year: 0,
-			del: 0,
-			gnd: 0,
-			twr: 0,
-			app: 0,
-			ctr: 0,
-		});
+			for (const group of groupedHours) {
+				const thePos = group._id.position.toLowerCase().match(/([a-z]{3})$/);
 
-		for (const sess of controllerHours) {
-			if (!sess.timeEnd) continue;
-
-			const thePos = sess.position.toLowerCase().match(/([a-z]{3})$/);
-
-			if (thePos && thePos[1]) {
-				const start = DateTime.fromJSDate(sess.timeStart).toUTC();
-				const end = DateTime.fromJSDate(sess.timeEnd).toUTC();
+				if (!thePos || !thePos[1]) continue;
 
 				const type = pos[thePos[1]];
-				if (!type) {
-					continue;
-				}
+				if (!type) continue;
 
-				const length = Number(end.diff(start)) / 1000;
-				const ms = getMonthYearString(start);
-
-				let found = hours.activity.find((a) => a.name === ms);
+				let found = hours.activity.find(
+					(a) => a.month === group._id.month && a.year === group._id.year,
+				);
 				if (!found) {
 					found = hours.activity.find((a) => a.name === '> 1 year')!;
 				}
 
-				found[type] += length;
+				found[type] += group.seconds;
 
-				hours.total[type] += length;
+				hours.total[type] += group.seconds;
 			}
+
+			const totalSeconds = Object.values(hours.total).reduce((acc, cv) => acc + cv, 0);
+			hours.sessionAvg = hours.sessionCount > 0 ? Math.round(totalSeconds / hours.sessionCount) : 0;
+
+			return res.status(status.OK).json(hours);
+		} catch (e) {
+			return next(e);
 		}
+	},
+);
 
-		hours.sessionAvg = Math.round(
-			Object.values(hours.total).reduce((acc, cv) => acc + cv) / hours.sessionCount,
-		);
+const createControllerValidation = [
+	body('broadcast').isBoolean().toBoolean().withMessage('broadcast must be a boolean'),
+	body('member').isBoolean().toBoolean().withMessage('member must be a boolean'),
+	body('vis').isBoolean().toBoolean().withMessage('vis must be a boolean'),
+	body('prefName')
+		.optional({ values: 'null' })
+		.isBoolean()
+		.toBoolean()
+		.withMessage('prefName must be a boolean'),
+	body('homeFacility')
+		.optional({ values: 'null' })
+		.isString()
+		.withMessage('homeFacility must be a string'),
+	body('home').optional({ values: 'null' }).isString().withMessage('homeFacility must be a string'),
+];
 
-		return res.status(status.OK).json(hours);
-	} catch (e) {
-		return next(e);
+const requireValid = (req: Request) => {
+	const errors = validationResult(req);
+
+	if (!errors.isEmpty()) {
+		throwBadRequestException([...new Set(errors.array().map((error) => error.msg))].join(', '));
 	}
-});
+};
 
-router.post('/:cid', internalAuth, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		if (
-			!req.params['cid'] ||
-			req.params['cid'] === 'undefined' ||
-			isNaN(Number(req.params['cid']))
-		) {
-			throwBadRequestException('Invalid CID');
+router.post(
+	'/:cid',
+	internalAuth,
+	createControllerValidation,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			requireValid(req);
+
+			if (
+				!req.params['cid'] ||
+				req.params['cid'] === 'undefined' ||
+				isNaN(Number(req.params['cid']))
+			) {
+				throwBadRequestException('Invalid CID');
+			}
+
+			const cid = Number(req.params['cid']);
+
+			if (req.body?.cid !== undefined && Number(req.body.cid) !== cid) {
+				throwBadRequestException('CID mismatch');
+			}
+
+			const user = await UserModel.findOne({ cid })
+				.cache('10 minutes', `user-${req.params['cid']}`)
+				.exec();
+			if (user) {
+				throwConflictException('CID Exists');
+			}
+
+			if (!req.body) {
+				throwBadRequestException('No data provided');
+			}
+
+			const rating = Number(req.body.rating);
+
+			const certDates = grantCerts(rating, []);
+
+			const { fname, lname, email, broadcast, member, vis, homeFacility, joinDate, prefName } =
+				req.body;
+
+			const visitorHome = vis === true ? (homeFacility ?? req.body.home) : homeFacility;
+
+			const roleCodes = sanitizeRoleCodes(req.body.roleCodes ?? [], await getRoles());
+
+			await createWithUniqueOi({ fname, lname }, (oi) =>
+				UserModel.create({
+					cid,
+					fname,
+					lname,
+					email,
+					rating,
+					broadcast,
+					member,
+					vis,
+					homeFacility: visitorHome,
+					joinDate,
+					prefName,
+					roleCodes,
+					oi,
+					certCodes: certDates.map((c) => c.code),
+					certificationDate: certDates,
+				}),
+			);
+			await clearUserCache(cid);
+			await clearCachePrefix('operating-initials');
+
+			sendMail({
+				to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
+				subject: `New ${vis ? 'Visitor' : 'Member'}: ${fname} ${lname} | Chicago ARTCC`,
+				template: 'newController',
+				context: {
+					name: `${fname} ${lname}`,
+					email,
+					cid,
+					rating: zau.ratingsShort[rating],
+					vis,
+					type: vis ? 'visitor' : 'member',
+					home: vis ? (visitorHome ?? '') : 'ZAU',
+				},
+			});
+
+			await DossierModel.create({
+				by: -1,
+				affected: cid,
+				action: `%a was created by an external service.`,
+				actionType: ACTION_TYPE.CREATE_USER,
+			});
+
+			return res.status(status.CREATED).json();
+		} catch (e) {
+			return next(e);
 		}
-
-		const user = await UserModel.findOne({ cid: req.params['cid'] })
-			.cache('10 minutes', `user-${req.params['cid']}`)
-			.exec();
-		if (user) {
-			throwConflictException('CID Exists');
-		}
-
-		if (!req.body) {
-			throwBadRequestException('No data provided');
-		}
-
-		const rating = Number(req.body.rating);
-
-		const certDates = grantCerts(rating, []);
-
-		const userOi = await checkOI({ fname: req.body.fname, lname: req.body.lname, oi: '' } as IUser);
-		if (!userOi) {
-			throwInternalServerErrorException('Unable to generate operating initials');
-		}
-
-		await UserModel.create({
-			...req.body,
-			oi: userOi,
-			certCodes: certDates.map((c) => c.code),
-			certificationDate: certDates,
-		});
-		await getCacheInstance().clear('users');
-		await getCacheInstance().clear('operating-initials');
-
-		sendMail({
-			to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
-			subject: `New ${req.body.vis ? 'Visitor' : 'Member'}: ${req.body.fname} ${req.body.lname} | Chicago ARTCC`,
-			template: 'newController',
-			context: {
-				name: `${req.body.fname} ${req.body.lname}`,
-				email: req.body.email,
-				cid: req.body.cid,
-				rating: zau.ratingsShort[req.body.rating],
-				vis: req.body.vis,
-				type: req.body.vis ? 'visitor' : 'member',
-				home: req.body.vis ? req.body.homeFacility : 'ZAU',
-			},
-		});
-
-		await DossierModel.create({
-			by: -1,
-			affected: req.body.cid,
-			action: `%a was created by an external service.`,
-			actionType: ACTION_TYPE.CREATE_USER,
-		});
-
-		return res.status(status.CREATED).json();
-	} catch (e) {
-		return next(e);
-	}
-});
+	},
+);
 
 router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: NextFunction) => {
 	try {
@@ -576,12 +674,11 @@ router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: Ne
 
 		await user.save();
 
-		clearUserCache(user.cid);
-		await getCacheInstance().clear('users');
+		await clearUserCache(user.cid);
 
 		await DossierModel.create({
 			by: -1,
-			affected: req.body.cid,
+			affected: user.cid,
 			action: `%a was updated by an external service.`,
 			actionType: ACTION_TYPE.UPDATE_USER,
 		});
@@ -600,10 +697,13 @@ router.patch(
 			if (
 				!req.params['cid'] ||
 				req.params['cid'] === 'undefined' ||
-				isNaN(Number(req.params['cid'])) ||
-				!Object.hasOwn(req.body, 'member')
+				isNaN(Number(req.params['cid']))
 			) {
 				throwBadRequestException('Invalid CID');
+			}
+
+			if (typeof req.body.member !== 'boolean') {
+				throwBadRequestException('member must be a boolean');
 			}
 
 			const user = await UserModel.findOne({ cid: req.params['cid'] })
@@ -614,7 +714,9 @@ router.patch(
 				throwNotFoundException('User not found');
 			}
 
-			if (req.body.member === true) {
+			const isMember = req.body.member;
+
+			if (isMember) {
 				if (!Object.hasOwn(req.body, 'joinDate')) {
 					throwBadRequestException('Invalid joinDate');
 				}
@@ -633,30 +735,7 @@ router.patch(
 
 				user.certCodes = certDates.map((c) => c.code);
 				user.certificationDate = certDates;
-			} else {
-				if (user.joinDate) {
-					user.history.push({
-						start: user.joinDate,
-						end: new Date(),
-						reason: `Removed from roster by an external service.`,
-					});
-				} else {
-					syncUserHistory(user.cid);
-				}
 
-				user.joinDate = null;
-				user.removalDate = new Date();
-				user.oi = '';
-			}
-
-			user.member = req.body.member;
-
-			await user.save();
-
-			clearUserCache(user.cid);
-			await getCacheInstance().clear('operating-initials');
-
-			if (req.body.member || req.body.vis) {
 				sendMail({
 					to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
 					subject: `New ${user.vis ? 'Visitor' : 'Member'}: ${user.name} | Chicago ARTCC`,
@@ -671,12 +750,36 @@ router.patch(
 						home: user.homeFacility ?? '',
 					},
 				});
+			} else {
+				if (user.joinDate) {
+					user.history.push({
+						start: user.joinDate,
+						end: new Date(),
+						reason: `Removed from roster by an external service.`,
+					});
+				} else {
+					syncUserHistory(user.cid);
+				}
+
+				user.joinDate = null;
+				user.removalDate = new Date();
+				user.oi = '';
+				user.roleCodes = [];
+				user.vis = false;
+				user.set('homeFacility', undefined);
 			}
+
+			user.member = isMember;
+
+			await saveWithUniqueOi(user, () => user.save());
+
+			await clearUserCache(user.cid);
+			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({
 				by: -1,
 				affected: req.params['cid'],
-				action: `%a was ${req.body.member ? 'added to' : 'removed from'} the roster by an external service.`,
+				action: `%a was ${isMember ? 'added to' : 'removed from'} the roster by an external service.`,
 				actionType: ACTION_TYPE.SET_MEMBERSHIP,
 			});
 
@@ -705,6 +808,10 @@ router.patch(
 				throwBadRequestException('Invalid CID');
 			}
 
+			if (typeof req.body.vis !== 'boolean') {
+				throwBadRequestException('vis must be a boolean');
+			}
+
 			const user = await UserModel.findOne({ cid: req.params['cid'] })
 				.cache('10 minutes', `user-${req.params['cid']}`)
 				.exec();
@@ -716,7 +823,9 @@ router.patch(
 			user.vis = req.body.vis;
 
 			if (req.body.vis === true) {
+				user.member = true;
 				user.homeFacility = req.body.homeFacility;
+				user.joinDate = user.joinDate ?? new Date();
 
 				const userOi = await checkOI(user);
 				if (!userOi) {
@@ -724,13 +833,32 @@ router.patch(
 				}
 
 				user.oi = userOi;
+
+				sendMail({
+					to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
+					subject: `New Visitor: ${user.name} | Chicago ARTCC`,
+					template: 'newController',
+					context: {
+						name: `${user.name}`,
+						email: user.email,
+						cid: user.cid,
+						rating: zau.ratingsShort[user.rating],
+						vis: true,
+						type: 'visitor',
+						home: user.homeFacility ?? '',
+					},
+				});
 			} else {
-				delete user.homeFacility;
+				user.set('homeFacility', undefined);
+
+				if (user.member !== true) {
+					user.oi = '';
+				}
 			}
 
-			await user.save();
-			clearUserCache(user.cid);
-			await getCacheInstance().clear('operating-initials');
+			await saveWithUniqueOi(user, () => user.save());
+			await clearUserCache(user.cid);
+			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({
 				by: -1,
@@ -794,16 +922,21 @@ router.put('/:cid/roles', internalAuth, async (req: Request, res: Response, next
 			}
 		});
 
-		// No new roles are being added.
-		if (finalRoleCodes.every((r) => oldRoles.includes(r))) {
+		const oldRoleSet = new Set(oldRoles);
+		const newRoleSet = new Set(finalRoleCodes);
+
+		const unchanged =
+			oldRoleSet.size === newRoleSet.size && [...newRoleSet].every((r) => oldRoleSet.has(r));
+
+		if (unchanged) {
 			return res.status(status.OK).json();
 		}
 
 		user.roleCodes = finalRoleCodes;
 
 		await user.save();
-		clearUserCache(user.cid);
-		await getCacheInstance().clear('operating-initials');
+		await clearUserCache(user.cid);
+		await clearCachePrefix('operating-initials');
 
 		await DossierModel.create({
 			by: -1,
@@ -830,6 +963,7 @@ router.put(
 	isNotSelf(),
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const authUser = requireUser(req);
 			if (!req.body) {
 				throwBadRequestException('Invalid form data');
 			}
@@ -851,42 +985,127 @@ router.put(
 
 			const { oi, roles, certs } = req.body;
 
+			const oldRoles = [...(user.roleCodes ?? [])];
+			const oldCertCodes = [...(user.certCodes ?? [])];
+			const oldOi = user.oi ?? '';
+
+			const formatCodes = (codes: string[]) =>
+				codes.length ? [...codes].sort().join(', ') : 'none';
+			const sameCodes = (a: string[], b: string[]) =>
+				a.length === b.length && formatCodes(a) === formatCodes(b);
+
 			// Handle certifications (certCodes and certificationDate)
-			const existingCertMap = new Map(user.certificationDate.map((cert) => [cert.code, cert]));
-			const updatedCertificationDate: ICertificationDate[] = [];
-
-			certs.forEach((code: string) => {
-				if (existingCertMap.has(code)) {
-					// Keep the existing gainedDate if certification already exists
-					updatedCertificationDate.push({
-						code,
-						gainedDate: existingCertMap.get(code)!.gainedDate,
-					});
-				} else {
-					// If it's a new certification, add with today's date
-					updatedCertificationDate.push({
-						code,
-						gainedDate: new Date(), // Assign current date as gainedDate
-					});
-				}
-			});
-
-			if (oi) {
-				user.oi = oi;
+			if (certs === undefined || certs === null) {
+				throwBadRequestException('Certifications are required');
 			}
 
-			user.roleCodes = roles || [];
+			if (!Array.isArray(certs)) {
+				throwBadRequestException('Certifications must be an array');
+			}
+
+			const knownCerts = await CertificationModel.find({})
+				.lean()
+				.cache('10 minutes', 'certifications')
+				.exec();
+			const knownCertCodes = new Set(knownCerts.map((cert) => cert.code));
+
+			const requestedCerts = [...new Set<string>(certs)];
+
+			for (const code of requestedCerts) {
+				if (typeof code !== 'string' || !knownCertCodes.has(code)) {
+					throwBadRequestException(`Unknown certification: ${code}`);
+				}
+			}
+
+			const certsChanged = !sameCodes(oldCertCodes, requestedCerts);
+
+			if (certsChanged && !authUser.isTrainingStaff) {
+				throwForbiddenException('You are not authorized to modify certifications');
+			}
+
+			const existingCertMap = new Map(
+				(user.certificationDate ?? []).map((cert) => [cert.code, cert]),
+			);
+
+			const updatedCertificationDate: ICertificationDate[] = requestedCerts.map((code) => ({
+				code,
+				// Keep the existing gainedDate if the certification already exists
+				gainedDate: existingCertMap.get(code)?.gainedDate ?? new Date(),
+			}));
+
+			if (oi !== undefined && oi !== null && `${oi}`.length > 0) {
+				const nextOi = `${oi}`.trim().toUpperCase();
+
+				if (!/^[A-Z]{2}$/.test(nextOi)) {
+					throwBadRequestException('Operating initials must be exactly two letters');
+				}
+
+				const oiOwner = await UserModel.findOne({
+					oi: nextOi,
+					cid: { $ne: user.cid },
+					deletedAt: null,
+					member: true,
+				})
+					.select('cid')
+					.lean()
+					.exec();
+
+				if (oiOwner) {
+					throwConflictException(
+						`Operating initials ${nextOi} are already assigned to CID ${oiOwner.cid}`,
+					);
+				}
+
+				user.oi = nextOi;
+			}
+
+			if (roles !== undefined) {
+				const allRoles = await getRoles();
+				const nextRoles = sanitizeRoleCodes(roles, allRoles);
+				const assignable = await assignableRoleCodes(authUser, allRoles);
+
+				const added = nextRoles.filter((code) => !oldRoles.includes(code));
+				const removed = oldRoles.filter((code) => !nextRoles.includes(code));
+				const denied = [...new Set([...added, ...removed])].filter((code) => !assignable.has(code));
+
+				if (denied.length) {
+					throwForbiddenException(`You cannot assign or remove: ${denied.join(', ')}`);
+				}
+
+				user.roleCodes = nextRoles;
+			}
+
 			user.certCodes = updatedCertificationDate.map((c) => c.code);
 			user.certificationDate = updatedCertificationDate;
 
-			await user.save();
-			clearUserCache(user.cid);
-			await getCacheInstance().clear('operating-initials');
+			try {
+				await user.save();
+			} catch (e) {
+				if (isDuplicateOiError(e)) {
+					throwConflictException(`Operating initials ${user.oi} are already in use`);
+				}
+				throw e;
+			}
+			await clearUserCache(user.cid);
+			await clearCachePrefix('operating-initials');
+
+			const changes: string[] = [];
+
+			if (!sameCodes(oldRoles, user.roleCodes)) {
+				changes.push(`roles ${formatCodes(oldRoles)} → ${formatCodes(user.roleCodes)}`);
+			}
+
+			if (!sameCodes(oldCertCodes, user.certCodes ?? [])) {
+				changes.push(`certs ${formatCodes(oldCertCodes)} → ${formatCodes(user.certCodes ?? [])}`);
+			}
+			if (oldOi !== (user.oi ?? '')) {
+				changes.push(`operating initials ${oldOi || 'none'} → ${user.oi || 'none'}`);
+			}
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: authUser.cid,
 				affected: req.params['cid'],
-				action: `%a was updated by %b.`,
+				action: `%a was updated by %b.${changes.length ? ` ${changes.join('; ')}.` : ''}`,
 				actionType: ACTION_TYPE.UPDATE_USER,
 			});
 
@@ -895,12 +1114,14 @@ router.put(
 				JSON.stringify(user.toJSON({ virtuals: false, version: false })),
 			);
 
-			await TrainingWaitlistModel.deleteMany({
-				studentCid: user.cid,
-				certCode: { $in: updatedCertificationDate.map((c) => c.code) },
-			}).exec();
+			if (certsChanged) {
+				await TrainingWaitlistModel.deleteMany({
+					studentCid: user.cid,
+					certCode: { $in: user.certCodes ?? [] },
+				}).exec();
 
-			clearCachePrefix('waitlist');
+				await clearCachePrefix('waitlist');
+			}
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -934,7 +1155,7 @@ router.patch(
 			user.certificationDate = [];
 
 			await user.save();
-			clearUserCache(user.cid);
+			await clearUserCache(user.cid);
 
 			req.app.redis.lpush(
 				'dbot:update_user',
@@ -955,7 +1176,14 @@ router.delete(
 	isNotSelf(false),
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.body.reason) {
+			const authUser = requireUser(req);
+			if (typeof req.body.reason !== 'string' || req.body.reason.length > 4000) {
+				throwBadRequestException('Invalid reason');
+			}
+
+			const reason = stripTags(req.body.reason);
+
+			if (!reason) {
 				throwBadRequestException('Invalid reason');
 			}
 
@@ -979,15 +1207,15 @@ router.delete(
 				if (user.vis) {
 					await vatusaApi.delete(`/facility/ZAU/roster/manageVisitor/${req.params['cid']}`, {
 						data: {
-							reason: req.body.reason,
-							by: req.user.cid,
+							reason,
+							by: authUser.cid,
 						},
 					});
 				} else {
 					await vatusaApi.delete(`/facility/ZAU/roster/${req.params['cid']}`, {
 						data: {
-							reason: req.body.reason,
-							by: req.user.cid,
+							reason,
+							by: authUser.cid,
 						},
 					});
 				}
@@ -999,7 +1227,7 @@ router.delete(
 				user.history.push({
 					start: user.joinDate,
 					end: new Date(),
-					reason: req.body.reason,
+					reason,
 				});
 			} else {
 				// Give VATUSA time to process to the roster removal
@@ -1009,15 +1237,16 @@ router.delete(
 			}
 			user.joinDate = null;
 			user.oi = '';
+			user.roleCodes = [];
 
 			await user.save();
-			clearUserCache(user.cid);
-			await getCacheInstance().clear('operating-initials');
+			await clearUserCache(user.cid);
+			await clearCachePrefix('operating-initials');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: authUser.cid,
 				affected: req.params['cid'],
-				action: `%a was removed from the roster by %b, reason: ${req.body.reason}`,
+				action: `%a was removed from the roster by %b, reason: ${reason}`,
 				actionType: ACTION_TYPE.DELETE_USER,
 			});
 

@@ -11,14 +11,16 @@ COPY . .
 
 RUN npm run build
 
+RUN npm prune --omit=dev && npm cache clean --force
+
 # 2. Copy built files to new bare image
-FROM gcr.io/distroless/nodejs26-debian13 AS production
+FROM gcr.io/distroless/nodejs26-debian13:nonroot AS production
 ENV NODE_ENV=production
 
 WORKDIR /usr/src/app
 
-COPY --from=builder /usr/src/app/dist ./dist
-COPY --from=builder /usr/src/app/node_modules ./node_modules
+COPY --from=builder --chown=nonroot:nonroot /usr/src/app/dist ./dist
+COPY --from=builder --chown=nonroot:nonroot /usr/src/app/node_modules ./node_modules
 
 ENV NODE_OPTIONS="--import ./dist/instrument.js"
 

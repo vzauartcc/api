@@ -8,6 +8,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { Redis } from 'ioredis';
 import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import cache from 'ts-cache-mongoose';
 import controllerRouter from './controllers/controller/controller.js';
 import discordRouter from './controllers/discord/discord.js';
@@ -38,15 +39,24 @@ const app = express();
 
 app.set('trust proxy', true);
 
+app.use((req: Request, res: Response, next: NextFunction) => {
+	const requestId = req.get('x-request-id') ?? randomUUID();
+
+	res.locals['requestId'] = requestId;
+	res.setHeader('x-request-id', requestId);
+
+	next();
+});
+
 app.use(cookie());
 
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '1mb' }));
 
 app.use(
 	express.urlencoded({
-		limit: '50mb',
+		limit: '1mb',
 		extended: true,
-		parameterLimit: 50000,
+		parameterLimit: 1000,
 	}),
 );
 
@@ -61,10 +71,14 @@ if (!MONGO_CACHE_URI) {
 	throw new Error('MONGO_CACHE_URI is not set in environment variables.');
 }
 
+if (!process.env['VATUSA_API_KEY']) {
+	throw new Error('VATUSA_API_KEY is not set in environment variables.');
+}
+
 console.log('Connecting to redis. . . .');
 app.redis = new Redis(`${REDIS_URI}?family=4&connectionName=api`);
 app.redis.on('error', (err) => {
-	throw new Error(`Redis error: ${err}`);
+	console.error('[Redis]', err);
 });
 app.redis.on('connect', () => {
 	console.log('Successfully connected to Redis');
@@ -74,7 +88,7 @@ app.redis.on('connect', () => {
 console.log('Connecting to cache instance. . . .');
 const redisCache = new Redis(`${MONGO_CACHE_URI}?family=4&connectionName=cache`);
 redisCache.on('error', (err) => {
-	throw new Error(`Cache Redis error: ${err}.`);
+	console.error('[Redis Cache]', err);
 });
 redisCache.on('connect', () => {
 	console.log('Successfully connected to Redis Cache');
@@ -88,6 +102,10 @@ const CORS_ORIGIN = process.env['CORS_ORIGIN'];
 if (!CORS_ORIGIN) {
 	throw new Error('CORS_ORIGIN is not set in environment variables.');
 }
+
+if (zau.isProd && !process.env['EMAIL_PASSWORD']) {
+	throw new Error('EMAIL_PASSWORD is not set in environment variables.');
+}
 const origins = CORS_ORIGIN.split('|');
 
 app.use(
@@ -95,7 +113,7 @@ app.use(
 		origin: origins,
 		credentials: true,
 		maxAge: 86400,
-		allowedHeaders: ['Content-Type', 'Accept', 'X-Requested-With'],
+		allowedHeaders: ['Content-Type', 'Accept', 'X-Requested-With', 'Authorization'],
 		methods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
 	}),
 );
@@ -125,7 +143,7 @@ db.on('error', (err) => {
 });
 
 // Set up MongoDB cache in Redis
-const cacheInstance = cache.init(mongoose, {
+cache.init(mongoose, {
 	defaultTTL: '60 seconds',
 	engine: 'redis',
 	engineOptions: {
@@ -135,10 +153,6 @@ const cacheInstance = cache.init(mongoose, {
 	},
 	debug: zau.isDev,
 });
-
-export const getCacheInstance = () => {
-	return cacheInstance;
-};
 
 console.log('Setting up routes. . . .');
 app.use('/online', onlineRouter);
@@ -164,18 +178,22 @@ app.get('/charts', async (req: Request, res: Response, next: NextFunction) => {
 
 		const aptString = req.query['apt'] as string;
 
-		const airports = aptString.split(',');
+		const airports = aptString.split(',').map((raw) => {
+			const element = raw.trim().toUpperCase();
+			const airport = zau.airports.includes(element) ? element : `K${element}`;
 
-		// Airports are now expected to be the ICAO identifier.
-		for (let i = 0; i < airports.length; i++) {
-			const element = airports[i];
-			if (element && element[0] !== 'K' && element?.length !== 4) {
-				airports[i] = 'K' + element;
+			if (!zau.airports.includes(airport)) {
+				throwBadRequestException(`Invalid airport identifier: ${raw}`);
 			}
-		}
+
+			return airport;
+		});
+
+		const params = new URLSearchParams({ airac: '0' });
+		for (const airport of airports) params.append('airport', airport);
 
 		const { data } = await axios.get(
-			`https://api-v2.aviationapi.com/v2/charts/many?airac=0&airport=${airports.join('&airport=')}`,
+			`https://api-v2.aviationapi.com/v2/charts/many?${params.toString()}`,
 		);
 
 		return res.status(200).json(data);
@@ -189,18 +207,12 @@ app.get(['/health', '/healthz'], (_req: Request, res: Response) => {
 });
 
 app.get(['/ready', '/readyz'], (_req: Request, res: Response) => {
-	const checks = {
-		mongo: mongoose.connection.readyState === 1,
-		redis: app.redis.status === 'ready',
-		redisCache: redisCache.status === 'ready',
-	};
+	const ready =
+		mongoose.connection.readyState === 1 &&
+		app.redis.status === 'ready' &&
+		redisCache.status === 'ready';
 
-	const ready = Object.values(checks).every(Boolean);
-
-	return res.status(ready ? 200 : 503).json({
-		status: ready ? 'ready' : 'not ready',
-		checks,
-	});
+	return res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not ready' });
 });
 
 // Sentry error capturing should be after all routes are registered.
@@ -211,15 +223,6 @@ if (process.env['NODE_ENV'] === 'production') {
 console.log('Is Sentry initialized and enabled', Sentry.isInitialized(), Sentry.isEnabled());
 
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-	if (!zau.isProd || !Sentry.isEnabled()) {
-		if ((err as any).name !== 'JsonWebTokenError') {
-			console.trace({ path: req.path, name: err.name, message: err.message });
-		}
-	}
-	if (res.headersSent) {
-		return next(err);
-	}
-
 	if (err.status && typeof err.status !== 'number') {
 		err.status = 500;
 	}
@@ -228,8 +231,49 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 		err.code = 500;
 	}
 
-	res.status(err.status || err.code || 500).json({
-		message: err.message || 'An internal server error occurred.',
+	const errorStatus = Number(err.status || err.code) || 500;
+
+	// Deliberate throws are plain { code, name, message } objects from helpers/errors.ts.
+	const isDeliberate =
+		!(err instanceof Error) &&
+		typeof err.code === 'number' &&
+		typeof err.name === 'string' &&
+		typeof err.message === 'string';
+
+	if (errorStatus >= 500) {
+		console.error({
+			requestId: res.locals['requestId'],
+			path: req.path,
+			name: err.name,
+			message: err.message,
+			stack: err.stack,
+		});
+	}
+
+	if (errorStatus === 413) {
+		console.warn({
+			requestId: res.locals['requestId'],
+			path: req.path,
+			length: req.get('content-length'),
+			agent: req.get('user-agent'),
+		});
+	}
+
+	if (!zau.isProd || !Sentry.isEnabled()) {
+		if (err.name !== 'JsonWebTokenError') {
+			console.trace({ path: req.path, name: err.name, message: err.message });
+		}
+	}
+
+	if (res.headersSent) {
+		return next(err);
+	}
+
+	res.status(errorStatus).json({
+		message:
+			errorStatus < 500 || isDeliberate
+				? err.message || 'An internal server error occurred.'
+				: 'An internal server error occurred.',
 	});
 });
 
@@ -238,40 +282,78 @@ app.listen(process.env['PORT'], () => {
 	console.log('Listening on port ' + process.env['PORT']);
 });
 
+/** Reporter for cron task failures: log with task tag + report to Sentry. */
+const cronCatch = (task: string) => (err: unknown) => {
+	console.error(`[${task}]`, err);
+	Sentry.captureException(err);
+};
+
 console.log(`Starting Reset Split task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('0 9 * * *', { name: 'Reset Split Map', timezone: 'Etc/UTC', catch: true }, () =>
-	resetSplit(app.redis),
+new Cron(
+	'0 9 * * *',
+	{
+		name: 'Reset Split Map',
+		timezone: 'Etc/UTC',
+		catch: cronCatch('Reset Split Map'),
+		protect: true,
+	},
+	() => resetSplit(app.redis),
 );
 
 console.log(`Starting Solo Expiration Notification task. . . .`);
 // eslint-disable-next-line no-new
 new Cron(
 	'0 0 * * *',
-	{ name: 'Solo Expiration Notifications', timezone: 'Etc/UTC', catch: true },
+	{
+		name: 'Solo Expiration Notifications',
+		timezone: 'Etc/UTC',
+		catch: cronCatch('Solo Expiration Notifications'),
+		protect: true,
+	},
 	() => soloExpiringNotifications(),
 );
 
 console.log(`Starting VATUSA Solo Endorsement Sync task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('0 * * * *', { name: 'Solo Endorsement Sync', catch: true }, () =>
-	syncVatusaSoloEndorsements(),
+new Cron(
+	'0 * * * *',
+	{ name: 'Solo Endorsement Sync', catch: cronCatch('Solo Endorsement Sync'), protect: true },
+	() => syncVatusaSoloEndorsements(),
 );
 
 console.log(`Starting Close Old Event Signups task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('30 * * * *', { name: 'Close Old Event Signups', catch: true }, () => closeEventSignups());
+new Cron(
+	'30 * * * *',
+	{ name: 'Close Old Event Signups', catch: cronCatch('Close Old Event Signups'), protect: true },
+	() => closeEventSignups(),
+);
 
 console.log(`Starting Exam Attempt Expiration task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('0 6 * * *', { name: 'Exam Attempt Expiration', timezone: 'Etc/UTC', catch: true }, () => {
-	expireExamAttempts();
-});
+new Cron(
+	'0 6 * * *',
+	{
+		name: 'Exam Attempt Expiration',
+		timezone: 'Etc/UTC',
+		catch: cronCatch('Exam Attempt Expiration'),
+		protect: true,
+	},
+	() => expireExamAttempts(),
+);
 
 console.log(`Starting Neighbor Split fetch task. . . .`);
 // eslint-disable-next-line no-new
-new Cron('*/5 * * * *', { name: 'Sync Neighbor Splits', timezone: 'Etc/UTC', catch: true }, () =>
-	getNeighborSplits(app.redis),
+new Cron(
+	'*/5 * * * *',
+	{
+		name: 'Sync Neighbor Splits',
+		timezone: 'Etc/UTC',
+		catch: cronCatch('Sync Neighbor Splits'),
+		protect: true,
+	},
+	() => getNeighborSplits(app.redis),
 );
 getNeighborSplits(app.redis);
 
@@ -280,7 +362,12 @@ if (process.env['NODE_ENV'] === 'production') {
 	// eslint-disable-next-line no-new
 	new Cron(
 		'0 6 * * *',
-		{ name: 'Training Record Sync', timezone: 'America/Chicago', catch: true },
+		{
+			name: 'Training Record Sync',
+			timezone: 'America/Chicago',
+			catch: cronCatch('Training Record Sync'),
+			protect: true,
+		},
 		() => syncVatusaTrainingRecords(),
 	);
 }

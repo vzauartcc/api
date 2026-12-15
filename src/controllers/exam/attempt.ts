@@ -1,13 +1,21 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { isValidObjectId, Types } from 'mongoose';
+import mongoose, { isValidObjectId, Types } from 'mongoose';
 import {
 	throwBadRequestException,
+	throwConflictException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import {
+	isAttemptExpired,
+	sanitizeAttemptForStudent,
+	sanitizeTimeSpent,
+} from '../../helpers/exam.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination } from '../../helpers/validation.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
+import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { ExamAttemptModel, type IExamAttempt } from '../../models/examAttempt.js';
 import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
@@ -16,10 +24,11 @@ const router = Router();
 
 router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { cid } = req.params;
 
-		if (Number(cid) !== req.user.cid) {
-			if (!req.user.isTrainingStaff) {
+		if (Number(cid) !== user.cid) {
+			if (!user.isTrainingStaff) {
 				throwForbiddenException("You are not authorized to view this user's exam attempts");
 			}
 		}
@@ -36,13 +45,8 @@ router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: N
 			.lean({ virtuals: true })
 			.exec();
 
-		if (req.user.cid === Number(cid)) {
-			attempts.forEach((attempt) => {
-				(attempt.questionOrder as any) = attempt.questionOrder.map((q) => ({
-					...q,
-					options: q.options.map(({ isCorrect: _isCorrect, ...rest }) => rest),
-				}));
-			});
+		if (user.cid === Number(cid)) {
+			attempts.forEach((attempt) => Object.assign(attempt, sanitizeAttemptForStudent(attempt)));
 		}
 
 		return res.status(status.OK).json(attempts);
@@ -88,6 +92,7 @@ router.get(
 
 router.get('/:attemptId', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { attemptId } = req.params;
 
 		if (!isValidObjectId(attemptId)) {
@@ -110,17 +115,12 @@ router.get('/:attemptId', getUser, async (req: Request, res: Response, next: Nex
 			throwNotFoundException('Exam Attempt Not Found.');
 		}
 
-		if (req.user.cid !== attempt.student && !req.user.isTrainingStaff) {
+		if (user.cid !== attempt.student && !user.isTrainingStaff) {
 			throwForbiddenException('You are not authorized to view this attempt.');
 		}
 
-		if (req.user.cid === attempt.student) {
-			attempt.responses = attempt.responses.map(({ isCorrect: _isCorrect, ...rest }) => rest);
-			(attempt.questionOrder as any) = attempt.questionOrder.map((q) => ({
-				...q,
-				options: q.options.map(({ isCorrect: _isCorrect, ...rest }) => rest),
-				multiCorrect: q.options.filter((o) => o.isCorrect === true).length > 1,
-			}));
+		if (user.cid === attempt.student) {
+			Object.assign(attempt, sanitizeAttemptForStudent(attempt));
 		}
 
 		return res.status(status.OK).json(attempt);
@@ -135,8 +135,7 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			const page = +(req.query['page'] as string) || 1;
-			const limit = +(req.query['limit'] as string) || 10;
+			const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 			const exam = (req.query['exam'] as string) || '';
 			const examStatus = (req.query['status'] as string) || '';
 			const student = +(req.query['user'] as string) || 0;
@@ -202,8 +201,10 @@ router.get(
 
 router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { id } = req.params;
 		const { questionId, selectedOptions, timeSpent } = req.body;
+		const timeSpentMs = sanitizeTimeSpent(timeSpent);
 
 		if (
 			!questionId ||
@@ -219,57 +220,69 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 			throwBadRequestException('Invalid Exam Attempt ID.');
 		}
 
-		const attempt = await ExamAttemptModel.findOne({
-			_id: id,
-			student: req.user.cid,
-			status: { $nin: ['completed', 'timed_out'] },
-			deleted: { $ne: true },
-		}).exec();
-		if (!attempt) {
-			throwNotFoundException('Exam Attempt Not Found.');
+		for (let retry = 0; ; retry++) {
+			const attempt = await ExamAttemptModel.findOne({
+				_id: id,
+				student: user.cid,
+				status: { $nin: ['completed', 'timed_out'] },
+				deleted: { $ne: true },
+			}).exec();
+			if (!attempt) {
+				throwNotFoundException('Exam Attempt Not Found.');
+			}
+
+			if (isAttemptExpired(attempt.createdAt)) {
+				throwBadRequestException('Exam Attempt Has Expired.');
+			}
+
+			const question = attempt.questionOrder.find((q) => q.id === questionId);
+
+			if (!question) {
+				throwBadRequestException('Question Not Found In The Exam.');
+			}
+
+			const validResponses = question.options.map((o) => o.id);
+
+			if (!selectedOptions.every((o) => validResponses.includes(o))) {
+				throwBadRequestException('Invalid Response Selected.');
+			}
+
+			const keepResponses = attempt.responses.filter((r) => r.questionId.toString() !== questionId);
+			const existingTime =
+				attempt.responses.find((r) => r.questionId.toString() === questionId)?.timeSpent ?? 0;
+
+			attempt.responses =
+				selectedOptions.length === 0
+					? keepResponses
+					: [
+							...keepResponses,
+							{
+								questionId: questionId,
+								selectedOptions: selectedOptions,
+								timeSpent: existingTime + timeSpentMs,
+							},
+						];
+
+			if (!attempt.startTime) {
+				attempt.startTime = new Date();
+			}
+			if (attempt.status === 'not_started') {
+				attempt.status = 'in_progress';
+			}
+
+			attempt.totalTime = (attempt.totalTime ?? 0) + timeSpentMs;
+
+			try {
+				await attempt.save();
+
+				return res.status(status.OK).json({ message: 'Answer saved.' });
+			} catch (e) {
+				if (!(e instanceof mongoose.Error.VersionError)) throw e;
+				if (retry >= 2) {
+					throwConflictException('Exam attempt was modified concurrently, please retry.');
+				}
+			}
 		}
-
-		const question = attempt.questionOrder.find((q) => q.id === questionId);
-
-		if (!question) {
-			throwBadRequestException('Question Not Found In The Exam.');
-		}
-
-		const validResponses = question.options.map((o) => o.id);
-
-		if (!selectedOptions.every((o) => validResponses.includes(o))) {
-			throwBadRequestException('Invalid Response Selected.');
-		}
-
-		const keepResponses = attempt.responses.filter((r) => r.questionId.toString() !== questionId);
-
-		let existingTime = 0;
-		const duplicate = attempt.responses.find((r) => r.questionId.toString() === questionId);
-		if (duplicate) {
-			existingTime = duplicate.timeSpent;
-		}
-
-		if (selectedOptions.length === 0) {
-			attempt.responses = [...keepResponses];
-		} else {
-			attempt.responses = [
-				...keepResponses,
-				{
-					questionId: questionId,
-					selectedOptions: selectedOptions,
-					timeSpent: (timeSpent || 0) + existingTime,
-				},
-			];
-		}
-
-		if (!attempt.startTime) {
-			attempt.startTime = new Date();
-			attempt.status = 'in_progress';
-		}
-
-		const updated = await attempt.save();
-
-		return res.status(status.OK).json(updated);
 	} catch (e) {
 		return next(e);
 	}
@@ -278,6 +291,7 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 // Submit Exam Attempt
 router.post('/:id/submit', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const { id } = req.params;
 
 		if (!isValidObjectId(id)) {
@@ -286,7 +300,7 @@ router.post('/:id/submit', getUser, async (req: Request, res: Response, next: Ne
 
 		const attempt = await ExamAttemptModel.findOne({
 			_id: id,
-			student: req.user.cid,
+			student: user.cid,
 			status: { $nin: ['completed', 'timed_out'] },
 			deleted: { $ne: true },
 		}).exec();
@@ -294,7 +308,7 @@ router.post('/:id/submit', getUser, async (req: Request, res: Response, next: Ne
 			throwNotFoundException('Exam Attempt Not Found.');
 		}
 
-		await submitExam(attempt, false);
+		await submitExam(attempt, isAttemptExpired(attempt.createdAt));
 
 		return res.status(status.OK).json();
 	} catch (e) {
@@ -308,19 +322,30 @@ router.delete(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { id } = req.params;
 
 			if (!isValidObjectId(id)) {
 				throwBadRequestException('Invalid Exam Attempt ID.');
 			}
 
-			const attempt = await ExamAttemptModel.findOneAndDelete({
+			const attempt = await ExamAttemptModel.findOne({
 				_id: req.params['id'],
 				status: { $nin: ['completed', 'timed_out'] },
-			});
+				deleted: { $ne: true },
+			}).exec();
 			if (!attempt) {
 				throwNotFoundException('Exam Attempt Not Found.');
 			}
+
+			await attempt.delete();
+
+			await DossierModel.create({
+				by: user.cid,
+				affected: attempt.student,
+				action: `%b deleted exam attempt ${attempt.attemptNumber} for %a`,
+				actionType: ACTION_TYPE.DELETE_EXAM_ATTEMPT,
+			});
 
 			await clearCachePrefix('exam-attempt');
 
@@ -332,9 +357,27 @@ router.delete(
 );
 
 export async function submitExam(attempt: IExamAttempt, timedOut: boolean) {
+	for (let retry = 0; ; retry++) {
+		try {
+			await scoreAndSaveAttempt(attempt, timedOut);
+			return;
+		} catch (e) {
+			if (!(e instanceof mongoose.Error.VersionError)) throw e;
+			if (retry >= 2) {
+				throwConflictException('Exam attempt was modified concurrently, please retry.');
+			}
+
+			const reloaded = await ExamAttemptModel.findById(attempt._id).exec();
+			if (!reloaded || reloaded.isComplete) return;
+
+			attempt = reloaded;
+		}
+	}
+}
+
+async function scoreAndSaveAttempt(attempt: IExamAttempt, timedOut: boolean) {
 	let correctAnswers = 0;
 	const questions = attempt.questionOrder;
-	let totalTime = 0;
 
 	if (
 		!timedOut &&
@@ -349,26 +392,25 @@ export async function submitExam(attempt: IExamAttempt, timedOut: boolean) {
 	}
 
 	const scoredResponses = attempt.responses.map((response) => {
-		totalTime += response.timeSpent;
-
 		const question = questions.find((q) => q.id === response.questionId.toString());
 		if (!question) {
-			return { ...response, _isCorrect: false };
+			return { ...response, isCorrect: false };
 		}
 
-		const correctOptions = question.options
-			.filter((x) => x.isCorrect === true)
-			.map((x) => x._id) as Types.ObjectId[];
-
-		const isCorrect = correctOptions.every((x: Types.ObjectId) =>
-			response.selectedOptions.some((y) => y.equals(x)),
+		const correctIds = new Set(
+			question.options.filter((o) => o.isCorrect === true).map((o) => o._id.toString()),
 		);
+		const selectedIds = new Set(response.selectedOptions.map((id) => id.toString()));
+
+		const isCorrect =
+			correctIds.size === selectedIds.size && [...correctIds].every((id) => selectedIds.has(id));
 		if (isCorrect) correctAnswers++;
 
 		return { ...response, isCorrect };
 	});
 
-	const score = Math.round((correctAnswers / questions.length) * 100);
+	const totalQuestions = questions.length;
+	const score = totalQuestions === 0 ? 0 : Math.round((correctAnswers / totalQuestions) * 100);
 	const passed = score >= 80;
 
 	attempt.responses = scoredResponses;
@@ -376,7 +418,10 @@ export async function submitExam(attempt: IExamAttempt, timedOut: boolean) {
 	attempt.grade = timedOut ? 0 : score;
 	attempt.passed = timedOut ? false : passed;
 	attempt.endTime = new Date();
-	attempt.totalTime = totalTime;
+	attempt.totalTime = Math.max(
+		attempt.totalTime ?? 0,
+		attempt.responses.reduce((total, response) => total + response.timeSpent, 0),
+	);
 	attempt.status = timedOut ? 'timed_out' : 'completed';
 
 	await attempt.save();

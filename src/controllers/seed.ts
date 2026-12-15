@@ -21,18 +21,29 @@ import { TrainingSessionModel } from '../models/trainingSession.js';
 import { TrainingWaitlistModel } from '../models/trainingWaitlist.js';
 import { UserModel } from '../models/user.js';
 import { VisitApplicationModel } from '../models/visitApplication.js';
+import zau from '../helpers/zau.js';
 import status from '../types/status.js';
 
 const router = Router();
 
+// Dev-only router. Never serve this outside of a development environment.
+router.use((_req: Request, res: Response, next: NextFunction) => {
+	if (!zau.isDev) {
+		return res.status(status.NOT_FOUND).json({ message: 'Not found.' });
+	}
+
+	return next();
+});
+
 router.post('/', async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const header = req.headers['x-do-seeding'];
-		if (!header || header !== 'true')
+		if (!header || header !== 'true') {
 			return res.status(status.UNAUTHORIZED).json({
 				message:
 					'Set the "x-do-seeding" header to "true" to seed the database. THIS WILL DELETE ALL DATA IN THE DATABASE!',
 			});
+		}
 
 		// Cleanup data-parser data
 		await PirepModel.deleteMany({});

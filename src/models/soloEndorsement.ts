@@ -30,8 +30,14 @@ const SoloEndorsementSchema = new Schema<ISoloEndorsement>(
 	{ collection: 'soloEndorsements', timestamps: true },
 );
 
+SoloEndorsementSchema.index(
+	{ vatusaId: 1 },
+	{ unique: true, partialFilterExpression: { vatusaId: { $gt: 0 } } },
+);
+
 SoloEndorsementSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 SoloEndorsementSchema.virtual('student', {

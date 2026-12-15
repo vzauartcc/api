@@ -10,7 +10,9 @@ import {
 	throwNotFoundException,
 	throwUnauthorizedException,
 } from '../../helpers/errors.js';
+import { sanitizeInput } from '../../helpers/html.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination } from '../../helpers/validation.js';
 import {
 	issueOAuthState,
 	OAUTH_BROWSER_COOKIE,
@@ -21,7 +23,12 @@ import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
 import { userOrInternal } from '../../middleware/auth.js';
 import internalAuth from '../../middleware/internalAuth.js';
-import getUser, { deleteAuthCookie, type UserPayload } from '../../middleware/user.js';
+import getUser, {
+	authCookieOptions,
+	deleteAuthCookie,
+	isUserValid,
+	requireUser,
+} from '../../middleware/user.js';
 import oAuth from '../../middleware/vatsim.js';
 import { ControllerHoursModel } from '../../models/controllerHours.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -30,11 +37,11 @@ import { TrainingSessionModel } from '../../models/trainingSession.js';
 import { UserModel, type IUser } from '../../models/user.js';
 import status from '../../types/status.js';
 import { clearUserCache } from '../controller/utils.js';
-import gdrpRouter from './gdrp.js';
+import gdprRouter from './gdpr.js';
 
 const router = Router();
 
-router.use('/gdrp', gdrpRouter);
+router.use('/gdpr', gdprRouter);
 
 router.get('/', userOrInternal, async (req: Request, res: Response, next: NextFunction) => {
 	try {
@@ -53,8 +60,9 @@ router.get('/', userOrInternal, async (req: Request, res: Response, next: NextFu
 				.cache('10 minutes', 'users-users-internal')
 				.exec();
 		} else {
+			const authUser = requireUser(req);
 			let select = '-discordInfo -idsToken';
-			if (!req.user.isStaff) {
+			if (!authUser.isStaff) {
 				select += ' -broadcast -prefName -email -discord';
 			}
 			allUsers = await UserModel.find({})
@@ -84,7 +92,7 @@ router.get('/', userOrInternal, async (req: Request, res: Response, next: NextFu
 					},
 				])
 				.lean({ virtuals: true })
-				.cache('10 minutes', 'users-users-user')
+				.cache('10 minutes', `users-users-user-${authUser.isStaff ? 'staff' : 'member'}`)
 				.exec();
 		}
 
@@ -124,24 +132,28 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 			return res.status(status.UNAUTHORIZED).json({ message: 'Not Logged In' });
 		}
 
-		const decoded = jwt.verify(req.cookies[cookie], process.env['JWT_SECRET']!) as UserPayload;
+		if (!(await isUserValid(req, { allowRemoved: true })) || !req.user) {
+			deleteAuthCookie(req, res);
 
-		const user = await UserModel.findOne({ cid: decoded.cid })
+			return res.status(status.FORBIDDEN).json();
+		}
+
+		const user = await UserModel.findOne({ cid: req.user.cid })
 			.select('-createdAt -updatedAt')
 			.populate('roles absence certifications')
 			.lean({ virtuals: true })
-			.cache('10 minutes', `users-user-${decoded.cid}`)
+			.cache('10 minutes', `users-user-${req.user.cid}`)
 			.exec();
 
 		if (!user) {
-			deleteAuthCookie(res);
+			deleteAuthCookie(req, res);
 
 			throwNotFoundException('User Not Found');
 		}
 
-		return res.status(status.OK).json(user);
+		return res.status(status.OK).json({ ...user, discordLinked: !!user.discord });
 	} catch (e) {
-		deleteAuthCookie(res);
+		deleteAuthCookie(req, res);
 
 		return next(e);
 	}
@@ -149,17 +161,14 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 
 router.post('/idsToken', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.cookies['token']) {
-			throwUnauthorizedException('Not Logged In');
-		}
-
+		const user = requireUser(req);
 		const idsToken = randomUUID();
-		req.user.idsToken = idsToken;
 
-		await UserModel.findOneAndUpdate({ cid: req.user.cid }, { idsToken }).exec();
+		await UserModel.findOneAndUpdate({ cid: user.cid }, { idsToken }).exec();
+		await clearUserCache(user.cid);
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b generated a new IDS Token.`,
 			actionType: ACTION_TYPE.GENERATE_IDS_TOKEN,
@@ -181,7 +190,7 @@ router.get('/login/state', async (req: Request, res: Response, next: NextFunctio
 		}
 
 		const issued = await issueOAuthState(req.app.redis, { flow: 'vatsim', browserId });
-		const clientId = getVatsimClientId(req.headers.origin);
+		const clientId = getVatsimClientId();
 
 		if (!clientId) {
 			throwInternalServerErrorException('VATSIM OAuth is not configured');
@@ -237,17 +246,20 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 
 		// If the user did not authorize all requested data from the AUTH login, we may have null parameters
 		// If that is the case throw a BadRequest exception.
-		if (Object.values(userData).some((x) => x === null || x === '')) {
+		if (Object.values(userData).some((x) => x === null || x === undefined || x === '')) {
 			throwBadRequestException('All VATSIM data must be authorized');
 		}
 
-		let user = await UserModel.findOne({ cid: userData.cid })
-			.cache('10 minutes', `user-${userData.cid}`)
-			.exec();
+		const cid = Number(userData.cid);
+		if (!Number.isInteger(cid) || cid <= 0) {
+			throwBadRequestException('Invalid CID returned by VATSIM');
+		}
+
+		let user = await UserModel.findOne({ cid }).cache('10 minutes', `user-${cid}`).exec();
 
 		if (!user) {
 			user = await UserModel.create({
-				cid: userData.cid,
+				cid,
 				fname: userData.firstName,
 				lname: userData.lastName,
 				email: userData.email,
@@ -261,20 +273,15 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 
 		syncController(user).catch((err) => console.error('Uncaught error in VATUSA user sync', err));
 
-		clearUserCache(user.cid);
+		await clearUserCache(user.cid);
 
-		const apiToken = jwt.sign({ cid: userData.cid }, process.env['JWT_SECRET']!, {
+		const apiToken = jwt.sign({ cid }, process.env['JWT_SECRET']!, {
 			expiresIn: '30d',
 		});
 
 		const cookie = zau.isProd ? 'token' : 'dev-token';
 
-		res.cookie(cookie, apiToken, {
-			httpOnly: true,
-			maxAge: 2592000000,
-			sameSite: true,
-			domain: process.env['DOMAIN'],
-		}); // Expires in 30 days
+		res.cookie(cookie, apiToken, { ...authCookieOptions(req), maxAge: 2592000000 }); // Expires in 30 days
 
 		return res.status(status.OK).json();
 	} catch (e) {
@@ -282,7 +289,7 @@ router.post('/login', oAuth, async (req: Request, res: Response, next: NextFunct
 	}
 });
 
-router.get('/logout', getUser, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/logout', async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const cookie = zau.isProd ? 'token' : 'dev-token';
 
@@ -290,7 +297,13 @@ router.get('/logout', getUser, async (req: Request, res: Response, next: NextFun
 			throwUnauthorizedException('Not Logged In');
 		}
 
-		deleteAuthCookie(res);
+		if (!(await isUserValid(req, { allowRemoved: true }))) {
+			deleteAuthCookie(req, res);
+
+			return res.status(status.FORBIDDEN).json();
+		}
+
+		deleteAuthCookie(req, res);
 
 		return res.status(status.OK).json();
 	} catch (e) {
@@ -301,22 +314,23 @@ router.get('/logout', getUser, async (req: Request, res: Response, next: NextFun
 
 router.get('/sessions', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const sessions = await ControllerHoursModel.find({
-			cid: req.user.cid,
-			timeStart: { $gt: zau.activity.period.startOfCurrent },
+			cid: user.cid,
+			timeStart: { $gte: zau.activity.period.startOfCurrent },
 		})
 			.sort({ timeStart: -1 })
 			.lean()
-			.cache('10 minutes')
+			.cache('10 minutes', `user-sessions-hours-${user.cid}`)
 			.exec();
 
 		const trainings = await TrainingSessionModel.find({
-			studentCid: req.user.cid,
-			startTime: { $gt: zau.activity.period.startOfCurrent },
+			studentCid: user.cid,
+			startTime: { $gte: zau.activity.period.startOfCurrent },
 		})
 			.sort({ startTime: -1 })
 			.lean()
-			.cache('10 minutes')
+			.cache('10 minutes', `user-sessions-trainings-${user.cid}`)
 			.exec();
 
 		return res.status(status.OK).json({
@@ -333,33 +347,33 @@ router.get('/sessions', getUser, async (req: Request, res: Response, next: NextF
 //#region Notifications
 router.get('/notifications', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 10;
+		const user = requireUser(req);
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 
 		const unread = await NotificationModel.countDocuments({
 			deleted: false,
-			recipient: req.user.cid,
+			recipient: user.cid,
 			read: false,
 		})
-			.cache('10 minutes', `notifications-${req.user.cid}-unread`)
+			.cache('10 minutes', `notifications-${user.cid}-unread`)
 			.exec();
 
 		const amount = await NotificationModel.countDocuments({
 			deleted: false,
-			recipient: req.user.cid,
+			recipient: user.cid,
 		})
-			.cache('10 minutes', `notifications-${req.user.cid}-count`)
+			.cache('10 minutes', `notifications-${user.cid}-count`)
 			.exec();
 
 		const notif = await NotificationModel.find({
-			recipient: req.user.cid,
+			recipient: user.cid,
 			deleted: false,
 		})
 			.skip(limit * (page - 1))
 			.limit(limit)
 			.sort({ createdAt: 'desc' })
 			.lean()
-			.cache('10 minutes', `notifications-${req.user.cid}-${page}`)
+			.cache('10 minutes', `notifications-${user.cid}-${page}-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({
@@ -377,14 +391,15 @@ router.put(
 	getUser,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			await NotificationModel.updateMany(
-				{ recipient: req.user.cid },
+				{ recipient: user.cid },
 				{
 					read: true,
 				},
 			).exec();
 
-			await clearCachePrefix(`notifications-${req.user.cid}`);
+			await clearCachePrefix(`notifications-${user.cid}`);
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -398,6 +413,7 @@ router.delete(
 	getUser,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (
 				!req.params['id'] ||
 				req.params['id'] === 'undefined' ||
@@ -406,8 +422,16 @@ router.delete(
 				throwBadRequestException('Invalid ID');
 			}
 
-			await NotificationModel.deleteOne({ _id: req.params['id'] }).exec();
-			await clearCachePrefix(`notifications-${req.user.cid}`);
+			const deleted = await NotificationModel.deleteOne({
+				_id: req.params['id'],
+				recipient: user.cid,
+			}).exec();
+
+			if (deleted.deletedCount === 0) {
+				throwNotFoundException('Notification Not Found');
+			}
+
+			await clearCachePrefix(`notifications-${user.cid}`);
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {
@@ -421,14 +445,25 @@ router.put(
 	getUser,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
+			const user = requireUser(req);
+			if (
+				!req.params['id'] ||
+				req.params['id'] === 'undefined' ||
+				!isValidObjectId(req.params['id'])
+			) {
 				throwBadRequestException('Invalid ID');
 			}
-			await NotificationModel.findByIdAndUpdate(req.params['id'], {
-				read: true,
-			}).exec();
 
-			await clearCachePrefix(`notifications-${req.user.cid}`);
+			const updated = await NotificationModel.findOneAndUpdate(
+				{ _id: req.params['id'], recipient: user.cid },
+				{ read: true },
+			).exec();
+
+			if (!updated) {
+				throwNotFoundException('Notification Not Found');
+			}
+
+			await clearCachePrefix(`notifications-${user.cid}`);
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -442,9 +477,10 @@ router.delete(
 	getUser,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			await NotificationModel.deleteMany({ recipient: req.user.cid }).exec();
+			const user = requireUser(req);
+			await NotificationModel.deleteMany({ recipient: user.cid }).exec();
 
-			await clearCachePrefix(`notifications-${req.user.cid}`);
+			await clearCachePrefix(`notifications-${user.cid}`);
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {
@@ -456,21 +492,27 @@ router.delete(
 
 router.patch('/profile', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const { bio } = req.body;
+		const user = requireUser(req);
+		const { bio } = req.body ?? {};
+
+		if (typeof bio !== 'string') {
+			throwBadRequestException('Bio is required');
+		}
 
 		if (bio.length > 500) {
 			throwBadRequestException('Bio too long');
 		}
 
 		await UserModel.findOneAndUpdate(
-			{ cid: req.user.cid },
+			{ cid: user.cid },
 			{
-				bio,
+				bio: sanitizeInput(bio),
 			},
 		).exec();
+		await clearUserCache(user.cid);
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b updated their profile.`,
 			actionType: ACTION_TYPE.UPDATE_SELF,
@@ -484,16 +526,32 @@ router.patch('/profile', getUser, async (req: Request, res: Response, next: Next
 
 router.patch('/:cid', internalAuth, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.body || !req.params['cid'] || req.params['cid'] === 'undefined') {
+		if (
+			!req.params['cid'] ||
+			req.params['cid'] === 'undefined' ||
+			isNaN(Number(req.params['cid']))
+		) {
 			throwBadRequestException('Invalid CID');
 		}
 
-		await UserModel.findOneAndUpdate(
-			{ cid: req.params['cid'] },
-			{
-				...req.body,
-			},
-		);
+		if (!req.body) {
+			throwBadRequestException('No data provided');
+		}
+
+		const user = await UserModel.findOne({ cid: Number(req.params['cid']) }).exec();
+		if (!user) {
+			throwNotFoundException('User not found');
+		}
+
+		user.fname = req.body.fname ?? user.fname;
+		user.lname = req.body.lname ?? user.lname;
+		user.email = req.body.email ?? user.email;
+		user.broadcast = req.body.broadcast ?? user.broadcast;
+		user.prefName = req.body.prefName ?? user.prefName;
+
+		await user.save();
+
+		await clearUserCache(user.cid);
 
 		return res.status(status.OK).json();
 	} catch (e) {
@@ -589,6 +647,7 @@ async function syncController(user: IUser) {
 		if (user.isModified()) {
 			console.log('Updating', user.cid, 'with VATUSA data.');
 			await user.save();
+			await clearUserCache(user.cid);
 		}
 	} catch (_e) {
 		console.warn('Failed to fetch VATUSA details for', user.cid, 'during login.');

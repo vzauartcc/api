@@ -6,7 +6,7 @@ export interface IEventPositionData {
 	pos: string;
 	type: string;
 	code: string;
-	takenBy?: number;
+	takenBy?: number | null;
 }
 
 export interface IEventPosition extends IEventPositionData, Document {

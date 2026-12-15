@@ -25,7 +25,8 @@ const FeedbackSchema = new Schema<IFeedback>(
 	{
 		name: { type: String, required: true },
 		email: { type: String, required: true },
-		submitter: { type: Number, required: true, index: true },
+		// Retained for staff accountability; not exposed by GET /feedback/own.
+		submitter: { type: Number, required: true },
 		controllerCid: { type: Number, required: true, ref: 'User', index: true },
 		rating: { type: Number, required: true },
 		position: { type: String, required: true },
@@ -37,8 +38,11 @@ const FeedbackSchema = new Schema<IFeedback>(
 	{ collection: 'feedback', timestamps: true },
 );
 
+FeedbackSchema.index({ submitter: 1, createdAt: -1 });
+
 FeedbackSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 FeedbackSchema.virtual('controller', {

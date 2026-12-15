@@ -1,8 +1,9 @@
 import { captureMessage } from '@sentry/node';
 import type { NextFunction, Request, Response } from 'express';
+import type { IUser } from '../models/user.js';
 import status from '../types/status.js';
 import { isJwtValid, isKeyValid } from './internalAuth.js';
-import { isUserValid } from './user.js';
+import { isUserValid, requireUser } from './user.js';
 
 export async function userOrInternal(req: Request, res: Response, next: NextFunction) {
 	if (await isUserValid(req)) {
@@ -46,26 +47,34 @@ export async function userOrInternalJwt(req: Request, res: Response, next: NextF
 
 export function hasRole(roles: string[]) {
 	return function (req: Request, res: Response, next: NextFunction) {
-		if (!req.user) {
-			return res.status(status.UNAUTHORIZED).json();
-		}
+		const user = requireUser(req);
 
-		const roleCodes = req.user.roleCodes;
-
-		const hasPermission = roles.some((r) => roleCodes.includes(r));
-		if (!hasPermission) {
+		if (!roles.some((role) => user.roleCodes.includes(role))) {
 			captureMessage(
-				`${req.user.cid} attempted to access an auth route without having necessary role.`,
+				`${user.cid} attempted to access an auth route without having necessary role.`,
 			);
 
 			return res.status(status.FORBIDDEN).json();
 		}
+
 		return next();
 	};
 }
 
+function requireRole(predicate: (user: IUser) => boolean) {
+	return function (req: Request, res: Response, next: NextFunction) {
+		if (predicate(requireUser(req))) {
+			return next();
+		}
+
+		return res.status(status.FORBIDDEN).json();
+	};
+}
+
 export function isSelf(req: Request, res: Response, next: NextFunction) {
-	if (!req.user || !req.params['id'] || req.user.cid.toString() !== req.params['id']) {
+	const user = requireUser(req);
+
+	if (!req.params['id'] || user.cid.toString() !== req.params['id']) {
 		return res.status(status.FORBIDDEN).json();
 	}
 
@@ -74,21 +83,25 @@ export function isSelf(req: Request, res: Response, next: NextFunction) {
 
 export function isNotSelf(managementBypass: boolean = true) {
 	return function (req: Request, res: Response, next: NextFunction) {
-		if (!req.user) {
-			return res.status(status.FORBIDDEN).json();
-		}
+		const user = requireUser(req);
 
 		const check = req.params['cid'] || req.params['id'];
 
-		if (isNaN(Number(check))) {
+		if (Array.isArray(check)) {
 			return res.status(status.FORBIDDEN).json();
 		}
 
-		if (managementBypass && req.user.isManagement) {
+		const cid = Number(check);
+
+		if (!Number.isInteger(cid) || cid <= 0) {
+			return res.status(status.FORBIDDEN).json();
+		}
+
+		if (managementBypass && user.isManagement) {
 			return next();
 		}
 
-		if (req.user.cid.toString() === check) {
+		if (user.cid === cid) {
 			return res.status(status.FORBIDDEN).json();
 		}
 
@@ -96,74 +109,20 @@ export function isNotSelf(managementBypass: boolean = true) {
 	};
 }
 
-export function isMember(req: Request, res: Response, next: NextFunction) {
-	if (req.user && req.user.isMember === true) {
-		return next();
-	}
+export const isMember = requireRole((user) => user.isMember === true);
 
-	return res.status(status.FORBIDDEN).json();
-}
+export const isTrainingStaff = requireRole((user) => user.isTrainingStaff);
 
-export function isTrainingStaff(req: Request, res: Response, next: NextFunction) {
-	if (req.user && req.user.isTrainingStaff) {
-		return next();
-	}
+export const isInstructor = requireRole((user) => user.isInstructor);
 
-	return res.status(status.FORBIDDEN).json();
-}
+export const isInstructorAssistant = requireRole((user) => user.isInstructorAssistant);
 
-export function isInstructor(req: Request, res: Response, next: NextFunction) {
-	if (req.user && req.user.isInstructor) {
-		return next();
-	}
+export const isStaff = requireRole((user) => user.isStaff);
 
-	return res.status(status.FORBIDDEN).json();
-}
+export const isEventsTeam = requireRole((user) => user.isEventsTeam);
 
-export function isInstructorAssistant(req: Request, res: Response, next: NextFunction) {
-	if (req.user && req.user.isInstructorAssistant) {
-		return next();
-	}
+export const isFacilityTeam = requireRole((user) => user.isFacilityTeam);
 
-	return res.status(status.FORBIDDEN).json();
-}
+export const isSeniorStaff = requireRole((user) => user.isSeniorStaff);
 
-export function isStaff(req: Request, res: Response, next: NextFunction) {
-	if (req.user && req.user.isStaff) {
-		return next();
-	}
-
-	return res.status(status.FORBIDDEN).json();
-}
-
-export function isEventsTeam(req: Request, res: Response, next: NextFunction) {
-	if (req.user && req.user.isEventsTeam) {
-		return next();
-	}
-
-	return res.status(status.FORBIDDEN).json();
-}
-
-export function isFacilityTeam(req: Request, res: Response, next: NextFunction) {
-	if (req.user && req.user.isFacilityTeam) {
-		return next();
-	}
-
-	return res.status(status.FORBIDDEN).json();
-}
-
-export function isSeniorStaff(req: Request, res: Response, next: NextFunction) {
-	if (req.user && req.user.isSeniorStaff) {
-		return next();
-	}
-
-	return res.status(status.FORBIDDEN).json();
-}
-
-export function isManagement(req: Request, res: Response, next: NextFunction) {
-	if (req.user && req.user.isManagement) {
-		return next();
-	}
-
-	return res.status(status.FORBIDDEN).json();
-}
+export const isManagement = requireRole((user) => user.isManagement);

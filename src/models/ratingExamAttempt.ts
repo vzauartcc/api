@@ -45,6 +45,8 @@ export interface IRatingExamAttempt extends ITimestamps {
 
 	attempt: number;
 
+	editedByCid?: number;
+
 	// Virtuals
 	student?: PopulatedDoc<IUser & ITimestamps & Document>;
 	instructor?: PopulatedDoc<IUser & ITimestamps & Document>;
@@ -71,6 +73,7 @@ const RatingExamAttemptSchema = new Schema<IRatingExamAttempt>(
 		practicalNotes: { type: String },
 
 		attempt: { type: Number, required: true },
+		editedByCid: { type: Number },
 	},
 	{
 		collection: 'ratingExamAttempts',
@@ -78,7 +81,7 @@ const RatingExamAttemptSchema = new Schema<IRatingExamAttempt>(
 	},
 );
 
-RatingExamAttemptSchema.index({ ratingExamId: 1, studentCid: 1 });
+RatingExamAttemptSchema.index({ ratingExamId: 1, studentCid: 1, attempt: 1 }, { unique: true });
 
 RatingExamAttemptSchema.plugin(mongooseLeanVirtuals);
 

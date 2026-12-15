@@ -30,6 +30,6 @@ jobs:
         if: github.actor != 'renovate[bot]'
         run: npm ci
 
-      - name: Run Prettier Check
+      - name: Run Format Check
         if: github.actor != 'renovate[bot]'
-        run: npx prettier --check .
+        run: npx oxfmt --check .

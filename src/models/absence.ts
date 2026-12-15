@@ -34,6 +34,7 @@ AbsenceSchema.virtual('user', {
 
 AbsenceSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 export const AbsenceModel = model<IAbsence, SoftDeleteModel<IAbsence>>('Absence', AbsenceSchema);

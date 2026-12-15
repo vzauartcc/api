@@ -1,7 +1,8 @@
 import { DateTime } from 'luxon';
 import discord from '../helpers/discord.js';
+import { clearCachePrefix } from '../helpers/redis.js';
 import { vatusaApi } from '../helpers/vatusa.js';
-import zau from '../helpers/zau.js';
+import zau, { ZAU_FACILITIES } from '../helpers/zau.js';
 import { ACTION_TYPE, DossierModel } from '../models/dossier.js';
 import { SoloEndorsementModel } from '../models/soloEndorsement.js';
 
@@ -16,18 +17,14 @@ export async function soloExpiringNotifications() {
 		return;
 	}
 
-	const now = new Date();
-	const twoFromNow = new Date(new Date().setDate(now.getDate() + 2));
+	const today = DateTime.utc().startOf('day');
+	const twoDaysFromNow = today.plus({ days: 2 });
 
 	const solos = await SoloEndorsementModel.find({
 		deleted: false,
 		expires: {
-			$gt: new Date(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
-			$lte: new Date(
-				twoFromNow.getUTCFullYear(),
-				twoFromNow.getUTCMonth(),
-				twoFromNow.getUTCDate(),
-			),
+			$gt: today.toJSDate(),
+			$lte: twoDaysFromNow.toJSDate(),
 		},
 		notified: { $ne: true },
 	})
@@ -36,19 +33,27 @@ export async function soloExpiringNotifications() {
 
 	for (const solo of solos) {
 		try {
-			await discord.sendMessage('1107470185218199562', {
-				content: `:timer: **SOLO ENDORSEMENT EXPIRING SOON** :timer:\n<@&1215950778120933467>\n\nStudent Name: ${solo.student!.name}\nExpiration Date: ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)} (<t:${Math.floor(solo.expires.getTime() / 1000)}:R>)\nPosition: ${solo.position}\n\n[Manage Solo Endorsements](https://${process.env['DOMAIN']}/ins/solo)`,
-			});
+			if (!solo.student) {
+				console.log('Skipping solo endorsement notification: student not found', solo.studentCid);
+
+				solo.notified = true;
+				await solo.save();
+
+				continue;
+			}
 
 			solo.notified = true;
-			solo.save();
+			await solo.save();
+
+			await discord.sendMessage('1107470185218199562', {
+				content: `:timer: **SOLO ENDORSEMENT EXPIRING SOON** :timer:\n<@&1215950778120933467>\n\nStudent Name: ${solo.student.name}\nExpiration Date: ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)} (<t:${Math.floor(solo.expires.getTime() / 1000)}:R>)\nPosition: ${solo.position}\n\n[Manage Solo Endorsements](https://${process.env['DOMAIN']}/ins/solo)`,
+			});
 		} catch (err) {
 			console.log('Error posting solo endorsement expiration to discord', err);
 		}
 	}
 }
 
-const ZAU_FACILITIES = ['CHI', 'ORD', 'MKE', 'SBN', 'LAF', 'MDW'];
 export async function syncVatusaSoloEndorsements() {
 	try {
 		const { data } = await vatusaApi.get('/solo');
@@ -63,29 +68,36 @@ export async function syncVatusaSoloEndorsements() {
 
 			const match = await SoloEndorsementModel.findOne({ vatusaId: solo.id }).exec();
 			if (match) {
-				if (match.expires.getTime() !== new Date(solo.expires).getTime()) {
-					match.expires = new Date(solo.expires);
+				const nextExpires = DateTime.fromJSDate(new Date(solo.expires)).toUTC().startOf('day');
+				const currentExpires = DateTime.fromJSDate(match.expires).toUTC().startOf('day');
+
+				if (!currentExpires.equals(nextExpires)) {
+					if (nextExpires > currentExpires) {
+						match.notified = false;
+					}
+
+					match.expires = nextExpires.toJSDate();
 					await match.save();
+					await clearCachePrefix('solo');
 				}
 
 				continue;
 			}
 
-			const minDate = new Date(new Date(solo.created_at).getTime() - 10_000);
-			const maxDate = new Date(new Date(solo.created_at).getTime() + 10_000);
+			const expires = DateTime.fromJSDate(new Date(solo.expires)).toUTC().startOf('day');
 
 			const exists = await SoloEndorsementModel.findOne({
 				studentCid: solo.cid,
+				position: solo.position,
 				vatusaId: 0,
-				createdAt: {
-					$lte: maxDate,
-					$gte: minDate,
-				},
+				deleted: false,
+				expires: { $gte: expires.toJSDate(), $lt: expires.plus({ days: 1 }).toJSDate() },
 			}).exec();
 			if (exists) {
 				exists.vatusaId = solo.id;
 				exists.expires = new Date(solo.expires);
 				await exists.save();
+				await clearCachePrefix('solo');
 
 				continue;
 			}
@@ -105,6 +117,8 @@ export async function syncVatusaSoloEndorsements() {
 				vatusaId: solo.id,
 				createdAt: solo.created_at,
 			});
+
+			await clearCachePrefix('solo');
 
 			await DossierModel.create({
 				by: -1,

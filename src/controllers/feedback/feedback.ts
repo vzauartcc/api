@@ -1,33 +1,94 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
+import { body, validationResult } from 'express-validator';
 import {
 	throwBadRequestException,
+	throwConflictException,
 	throwForbiddenException,
 	throwNotFoundException,
+	throwTooManyRequestsException,
 } from '../../helpers/errors.js';
+import { sanitizeInput, stripTags } from '../../helpers/html.js';
 import { getUsersWithPrivacy } from '../../helpers/mongodb.js';
-import { clearCachePrefix } from '../../helpers/redis.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination, requireObjectId } from '../../helpers/validation.js';
 import { isSeniorStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { FeedbackModel } from '../../models/feedback.js';
 import { NotificationModel } from '../../models/notification.js';
+import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
 
 const router = Router();
 
+const FEEDBACK_RATE_LIMIT = 5;
+const FEEDBACK_RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+// validator.js validators stringify input, so check the raw value.
+function isIntInRange(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER) {
+	const numeric =
+		typeof value === 'number' || typeof value === 'string' ? Number(value) : Number.NaN;
+
+	return Number.isInteger(numeric) && numeric >= min && numeric <= max;
+}
+
+const submitFeedbackValidation = [
+	body('controller')
+		.custom((value) => isIntInRange(value, 1))
+		.withMessage('Invalid controller')
+		.toInt(),
+	body('rating')
+		.custom((value) => isIntInRange(value, 1, 5))
+		.withMessage('Rating must be an integer between 1 and 5')
+		.toInt(),
+	body('position')
+		.isString()
+		.withMessage('Position is required')
+		.bail()
+		.trim()
+		.notEmpty()
+		.withMessage('Position is required')
+		.bail()
+		.isLength({ max: 100 })
+		.withMessage('Position should not exceed 100 characters')
+		.bail()
+		.customSanitizer(sanitizeInput)
+		.custom((value: string) => value.trim() !== '')
+		.withMessage('Position is required'),
+	body('comments')
+		.isString()
+		.withMessage('Comments are required')
+		.bail()
+		.trim()
+		.notEmpty()
+		.withMessage('Comments are required')
+		.bail()
+		.isLength({ max: 5000 })
+		.withMessage('Comments section too long')
+		.bail()
+		.customSanitizer(sanitizeInput)
+		.custom((value: string) => value.trim() !== '')
+		.withMessage('Comments are required'),
+	body('anon')
+		.optional({ values: 'null' })
+		.isBoolean()
+		.withMessage('Invalid anonymous flag')
+		.toBoolean(),
+];
+
 router.get('/', getUser, isSeniorStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 20;
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 
 		const amount = await FeedbackModel.countDocuments({
-			$or: [{ approved: true }, { deleted: true }],
+			approved: true,
+			deleted: { $ne: true },
 		})
 			.cache('5 minutes', 'feedback-count')
 			.exec();
 		const feedback = await FeedbackModel.find({
-			$or: [{ approved: true }, { deleted: true }],
+			approved: true,
+			deleted: { $ne: true },
 		})
 			.skip(limit * (page - 1))
 			.limit(limit)
@@ -46,19 +107,19 @@ router.get('/', getUser, isSeniorStaff, async (req: Request, res: Response, next
 
 router.get('/own', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 10;
+		const user = requireUser(req);
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 
 		const amount = await FeedbackModel.countDocuments({
 			approved: true,
-			controllerCid: req.user.cid,
+			controllerCid: user.cid,
 		})
-			.cache()
+			.cache('10 minutes', `feedback-user-${user.cid}-count`)
 			.exec();
 		const feedback = await FeedbackModel.aggregate([
 			{
 				$match: {
-					controllerCid: req.user.cid,
+					controllerCid: user.cid,
 					approved: true,
 				},
 			},
@@ -77,7 +138,7 @@ router.get('/own', getUser, async (req: Request, res: Response, next: NextFuncti
 			{ $skip: limit * (page - 1) },
 			{ $limit: limit },
 		])
-			.cache('10 minutes', `feedback-${req.user.cid}-${page}-${limit}`)
+			.cache('10 minutes', `feedback-${user.cid}-${page}-${limit}`)
 			.exec();
 
 		return res.status(status.OK).json({ feedback, amount });
@@ -86,60 +147,99 @@ router.get('/own', getUser, async (req: Request, res: Response, next: NextFuncti
 	}
 });
 
-router.post('/', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	// Submit feedback
-	console.log(req.body);
-	try {
-		if (
-			req.body.controller === null ||
-			req.body.rating === null ||
-			req.body.position === null ||
-			req.body.comments.trim() === ''
-		) {
-			// Validation
-			throwBadRequestException('All fields are required');
+router.post(
+	'/',
+	getUser,
+	submitFeedbackValidation,
+	async (req: Request, res: Response, next: NextFunction) => {
+		// Submit feedback
+		try {
+			const user = requireUser(req);
+			const errors = validationResult(req);
+			if (!errors.isEmpty()) {
+				throwBadRequestException(
+					errors
+						.array()
+						.map((e) => e.msg)
+						.join(', '),
+				);
+			}
+
+			const {
+				controller: controllerCid,
+				rating,
+				position,
+				comments,
+				anon,
+			} = (req.body ?? {}) as {
+				controller: number;
+				rating: number;
+				position: string;
+				comments: string;
+				anon?: boolean;
+			};
+
+			if (controllerCid === user.cid) {
+				throwForbiddenException('You cannot submit feedback about yourself');
+			}
+
+			const cleanName = stripTags(user.name);
+
+			const controllerExists = await UserModel.exists({
+				cid: controllerCid,
+				$or: [{ member: true }, { roleCodes: 'ace' }],
+			}).exec();
+
+			if (!controllerExists) {
+				throwBadRequestException('Controller not found');
+			}
+
+			const recent = await FeedbackModel.countDocuments({
+				submitter: user.cid,
+				createdAt: { $gte: new Date(Date.now() - FEEDBACK_RATE_WINDOW_MS) },
+			});
+
+			if (recent >= FEEDBACK_RATE_LIMIT) {
+				throwTooManyRequestsException(
+					`You have submitted the maximum of ${FEEDBACK_RATE_LIMIT} feedback entries in the past 24 hours.`,
+				);
+			}
+
+			await FeedbackModel.create({
+				name: cleanName,
+				email: user.email,
+				submitter: user.cid,
+				controllerCid,
+				rating,
+				position,
+				comments,
+				anonymous: anon === true,
+				approved: false,
+			});
+
+			await clearCacheKey('feedback-count');
+			await clearCacheKey('feedback-unapproved');
+			await clearCachePrefix('stats');
+
+			await DossierModel.create({
+				by: user.cid,
+				affected: controllerCid,
+				action: `%b submitted feedback about %a.`,
+				actionType: ACTION_TYPE.SUBMIT_FEEDBACK,
+			});
+
+			return res.status(status.CREATED).json();
+		} catch (e) {
+			return next(e);
 		}
-
-		if (req.body.comments && req.body.comments.length > 5000) {
-			throwBadRequestException('Comments section too long');
-		}
-
-		if (`${req.body.controller}` === `${req.user.cid}`) {
-			throwForbiddenException('You cannot submit feedback about yourself');
-		}
-
-		await FeedbackModel.create({
-			name: req.user.name,
-			email: req.user.email,
-			submitter: req.user.cid,
-			controllerCid: req.body.controller,
-			rating: req.body.rating,
-			position: req.body.position,
-			comments: req.body.comments,
-			anonymous: req.body.anon,
-			approved: false,
-		});
-
-		await getCacheInstance().clear('feedback-count');
-		await getCacheInstance().clear('feedback-unapproved');
-
-		await DossierModel.create({
-			by: req.user.cid,
-			affected: req.body.controller,
-			action: `%b submitted feedback about %a.`,
-			actionType: ACTION_TYPE.SUBMIT_FEEDBACK,
-		});
-
-		return res.status(status.CREATED).json();
-	} catch (e) {
-		return next(e);
-	}
-});
+	},
+);
 
 router.get('/controllers', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	// Controller list on feedback page, and used in various other places to only return a trimmed list of controllers
 	try {
-		const allUsers = await getUsersWithPrivacy(req.user, {
+		const authUser = requireUser(req);
+		const allUsers = await getUsersWithPrivacy(authUser, {
 			deleted: false,
 			$or: [{ member: true }, { roleCodes: 'ace' }],
 		});
@@ -174,7 +274,7 @@ router.get(
 	async (_req: Request, res: Response, next: NextFunction) => {
 		// Get all unapproved feedback
 		try {
-			const feedback = await FeedbackModel.find({ deletedAt: null, approved: false })
+			const feedback = await FeedbackModel.find({ approved: false, deleted: { $ne: true } })
 				.populate('controller', 'fname lname cid')
 				.sort({ createdAt: 'desc' })
 				.lean()
@@ -195,38 +295,47 @@ router.patch(
 	async (req: Request, res: Response, next: NextFunction) => {
 		// Approve feedback
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
+			const user = requireUser(req);
+			const id = requireObjectId(req.params['id']);
 
 			const approved = await FeedbackModel.findOneAndUpdate(
-				{ _id: req.params['id'] },
+				{ _id: id, approved: false, deleted: { $ne: true } },
 				{
 					approved: true,
-					reviewerCid: req.user.cid,
+					reviewerCid: user.cid,
 				},
-			)
-				.populate('controller', 'cid')
-				.exec();
+				{ new: true },
+			).exec();
 
 			if (!approved) {
+				const exists = await FeedbackModel.exists({ _id: id }).exec();
+
+				if (exists) {
+					throwConflictException('Feedback Already Moderated');
+				}
+
 				throwNotFoundException('Feedback Entry Not Found');
 			}
 
 			await clearCachePrefix('feedback');
+			await clearCachePrefix('stats');
 
-			await NotificationModel.create({
-				recipient: approved.controller!.cid,
-				read: false,
-				title: 'New Feedback Received',
-				content: `You have received new feedback from ${approved.anonymous ? '<b>Anonymous</b>' : '<b>' + approved.name + '</b>'}.`,
-				link: '/dash/feedback',
-			});
+			try {
+				await NotificationModel.create({
+					recipient: approved.controllerCid,
+					read: false,
+					title: 'New Feedback Received',
+					content: `You have received new feedback from ${approved.anonymous ? '<b>Anonymous</b>' : '<b>' + stripTags(approved.name) + '</b>'}.`,
+					link: '/dash/feedback',
+				});
 
-			clearCachePrefix(`notifications-${approved.controller!.cid}`);
+				await clearCachePrefix(`notifications-${approved.controllerCid}`);
+			} catch (e) {
+				console.warn(`Failed to notify controller ${approved.controllerCid}:`, e);
+			}
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: approved.controllerCid,
 				action: `%b approved feedback for %a.`,
 				actionType: ACTION_TYPE.APPROVE_FEEDBACK,
@@ -246,27 +355,36 @@ router.patch(
 	async (req: Request, res: Response, next: NextFunction) => {
 		// Reject feedback
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
+			const user = requireUser(req);
+			const id = requireObjectId(req.params['id']);
 
-			const feedback = await FeedbackModel.findOne({ _id: req.params['id'] })
-				.cache('1 minute', `feedback-${req.params['id']}`)
-				.exec();
+			const feedback = await FeedbackModel.findOne({
+				_id: id,
+				approved: { $ne: true },
+				deleted: { $ne: true },
+			}).exec();
+
 			if (!feedback) {
+				const exists = await FeedbackModel.exists({ _id: id }).exec();
+
+				if (exists) {
+					throwConflictException('Feedback Already Moderated');
+				}
+
 				throwNotFoundException('Feedback Entry Not Found');
 			}
 
-			feedback.reviewerCid = req.user.cid;
+			feedback.reviewerCid = user.cid;
 
 			await feedback.save();
 
 			await feedback.delete();
 
 			await clearCachePrefix('feedback');
+			await clearCachePrefix('stats');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: feedback.controllerCid,
 				action: `%b rejected feedback for %a.`,
 				actionType: ACTION_TYPE.REJECT_FEEDBACK,

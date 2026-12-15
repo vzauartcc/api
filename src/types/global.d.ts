@@ -1,6 +1,6 @@
 import { Redis } from 'ioredis';
-import type { IUser } from 'models/user.ts';
-import type { IApplication, OauthRequest } from 'types/CustomRequest.ts';
+import type { IUser } from '../models/user.js';
+import type { IApplication, OauthRequest } from './CustomRequest.js';
 
 // Extend the Express Application interface
 declare global {
@@ -17,10 +17,10 @@ declare global {
 		}
 
 		export interface Request {
-			user: IUser;
-			oauth: OauthRequest;
-			internal: boolean;
-			application: IApplication;
+			user?: IUser;
+			oauth?: OauthRequest;
+			internal?: boolean;
+			application?: IApplication | null;
 		}
 	}
 }
