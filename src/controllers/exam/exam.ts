@@ -250,7 +250,7 @@ router.post(
 			let attemptId: Types.ObjectId | undefined;
 
 			for (let retry = 0; retry < 5; retry++) {
-				const latest = await ExamAttemptModel.findOne({ examId: id, student: cid })
+				const latest = await ExamAttemptModel.findOneWithDeleted({ examId: id, student: cid })
 					.sort({ attemptNumber: -1 })
 					.select('attemptNumber')
 					.lean()
