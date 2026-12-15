@@ -6,6 +6,8 @@ on:
       - 'main'
   workflow_dispatch:
 
+permissions: {}
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: vzauartcc/api
@@ -15,6 +17,10 @@ env:
 jobs:
   Build-and-Push-to-GHCR:
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
 
     steps:
       - name: Checkout master
@@ -39,6 +45,7 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:stable
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

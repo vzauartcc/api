@@ -1,10 +1,10 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { body, validationResult } from 'express-validator';
 import { isValidObjectId } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
-import { isInstructorAssistant } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import { clearCacheKey, clearCachePrefix } from '../../helpers/redis.js';
+import { isInstructorAssistant, isTrainingStaff } from '../../middleware/auth.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExamIndicator } from '../../models/ratingExam.js';
 import status from '../../types/status.js';
 import ratingExamAttemptRouter from './ratingExamAttempt.js';
@@ -65,43 +65,53 @@ const createRatingExamValidation = [
 	body('indicators.*.isActive').isBoolean().toBoolean().withMessage('isActive must be a boolean'),
 ];
 
-router.get('/', getUser, async (_req: Request, res: Response, next: NextFunction) => {
-	try {
-		const forms = await RatingExamModel.find({ deleted: { $ne: true } })
-			.populate('user', 'cid fname lname')
-			.populate('certification', 'name')
-			.lean()
-			.cache('10 minutes', 'rating-exams')
-			.exec();
+router.get(
+	'/',
+	getUser,
+	isTrainingStaff,
+	async (_req: Request, res: Response, next: NextFunction) => {
+		try {
+			const forms = await RatingExamModel.find({ deleted: { $ne: true } })
+				.populate('user', 'cid fname lname')
+				.populate('certification', 'name')
+				.lean()
+				.cache('10 minutes', 'rating-exams')
+				.exec();
 
-		return res.status(status.OK).json(forms);
-	} catch (e) {
-		return next(e);
-	}
-});
-
-router.get('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const id = req.params['id'];
-		if (!id || id === 'undefined' || !isValidObjectId(id)) {
-			throwBadRequestException('Invalid ID');
+			return res.status(status.OK).json(forms);
+		} catch (e) {
+			return next(e);
 		}
+	},
+);
 
-		const ratingExam = await RatingExamModel.findOne({ _id: id, deleted: { $ne: true } })
-			.populate('user', 'cid fname lname')
-			.populate('certification', 'name')
-			.lean()
-			.cache('10 minutes', `rating-exam-${id}`)
-			.exec();
-		if (!ratingExam) {
-			throwNotFoundException('Practical Exam not found');
+router.get(
+	'/:id',
+	getUser,
+	isTrainingStaff,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const id = req.params['id'];
+			if (!id || id === 'undefined' || !isValidObjectId(id)) {
+				throwBadRequestException('Invalid ID');
+			}
+
+			const ratingExam = await RatingExamModel.findOne({ _id: id, deleted: { $ne: true } })
+				.populate('user', 'cid fname lname')
+				.populate('certification', 'name')
+				.lean()
+				.cache('10 minutes', `rating-exam-${id}`)
+				.exec();
+			if (!ratingExam) {
+				throwNotFoundException('Practical Exam not found');
+			}
+
+			return res.status(status.OK).json(ratingExam);
+		} catch (e) {
+			return next(e);
 		}
-
-		return res.status(status.OK).json(ratingExam);
-	} catch (e) {
-		return next(e);
-	}
-});
+	},
+);
 
 router.post(
 	'/',
@@ -110,6 +120,7 @@ router.post(
 	createRatingExamValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -136,12 +147,12 @@ router.post(
 			const form = await RatingExamModel.create({
 				name: req.body.name,
 				indicators: indicators,
-				updatedBy: req.user.cid,
+				updatedBy: user.cid,
 				certCode: req.body.certCode,
 				isActive: req.body.isActive,
 			});
 
-			await getCacheInstance().clear('rating-exams');
+			await clearCacheKey('rating-exams');
 
 			return res.status(status.CREATED).json(form);
 		} catch (e) {
@@ -157,6 +168,7 @@ router.patch(
 	createRatingExamValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['id'] || !isValidObjectId(req.params['id'])) {
 				throwBadRequestException('invalid id');
 			}
@@ -191,7 +203,7 @@ router.patch(
 					name: req.body.name,
 					isActive: req.body.isActive,
 					indicators: indicators,
-					updatedBy: req.user.cid,
+					updatedBy: user.cid,
 					certCode: req.body.certCode,
 				},
 				{ new: true },
@@ -201,8 +213,9 @@ router.patch(
 				throwNotFoundException('Practical Exam not found');
 			}
 
-			await getCacheInstance().clear('rating-exams');
-			await getCacheInstance().clear(`rating-exam-${req.params['id']}`);
+			await clearCacheKey('rating-exams');
+			await clearCacheKey(`rating-exam-${req.params['id']}`);
+			await clearCachePrefix('rating-attempt');
 
 			return res.status(status.OK).json(form);
 		} catch (e) {
@@ -231,8 +244,9 @@ router.delete(
 
 			await exam.delete();
 
-			await getCacheInstance().clear('rating-exams');
-			await getCacheInstance().clear(`rating-exam-${req.params['id']}`);
+			await clearCacheKey('rating-exams');
+			await clearCacheKey(`rating-exam-${req.params['id']}`);
+			await clearCachePrefix('rating-attempt');
 
 			return res.status(status.OK).json();
 		} catch (e) {

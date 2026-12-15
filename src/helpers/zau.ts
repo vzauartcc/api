@@ -22,12 +22,13 @@ function getPeriodEndFromDate(date: Date = new Date()): Date {
 }
 
 function getPeriodStartFromPeriod(period: number, year = new Date().getUTCFullYear()): Date {
-	return getPeriodStartFromDate(new Date(year, period * periodLength - periodLength, 1));
+	const startMonth = (period - 1) * periodLength;
+	return new Date(Date.UTC(year, startMonth, 1));
 }
 
 function getPeriodEndFromPeriod(period: number, year = new Date().getUTCFullYear()): Date {
-	const endUnit = new Date(year, period * periodLength, 0);
-	return getPeriodEndFromDate(new Date(year, endUnit.getUTCMonth(), endUnit.getDate()));
+	const endMonth = period * periodLength;
+	return new Date(Date.UTC(year, endMonth, 1));
 }
 
 function getPeriodFromDate(date: Date = new Date()): number {
@@ -39,9 +40,15 @@ const activity = {
 		unit: periodUnitName,
 		periodsInYear,
 		periodLength,
-		currentPeriod: getPeriodFromDate(new Date()),
-		startOfCurrent: getPeriodStartFromDate(),
-		endOfCurrent: getPeriodEndFromDate(),
+		get currentPeriod() {
+			return getPeriodFromDate(new Date());
+		},
+		get startOfCurrent() {
+			return getPeriodStartFromDate(new Date());
+		},
+		get endOfCurrent() {
+			return getPeriodEndFromDate(new Date());
+		},
 		periodStartFromDate: function (date: Date = new Date()) {
 			return getPeriodStartFromDate(date);
 		},
@@ -76,6 +83,8 @@ const activity = {
 		},
 	},
 };
+
+export const ZAU_FACILITIES = ['CHI', 'ORD', 'MKE', 'SBN', 'LAF', 'MDW'];
 
 export default {
 	isProd: process.env['NODE_ENV'] === 'production',

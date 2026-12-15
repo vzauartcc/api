@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/node';
-import type { NextFunction, Request, Response } from 'express';
+import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
+import { throwUnauthorizedException } from '../helpers/errors.js';
 import zau from '../helpers/zau.js';
 import type { IUser } from '../models/user.js';
 import { UserModel } from '../models/user.js';
@@ -12,21 +13,37 @@ export interface UserPayload {
 	exp: number;
 }
 
+// Set and clear must use identical attributes, or the browser keeps the cookie.
+export function authCookieOptions(req: Request): CookieOptions {
+	return {
+		httpOnly: true,
+		secure: req.secure,
+		sameSite: 'lax',
+		domain: process.env['DOMAIN'],
+		path: '/',
+	};
+}
+
 export default async function (req: Request, res: Response, next: NextFunction) {
 	if (!(await isUserValid(req))) {
-		deleteAuthCookie(res);
+		deleteAuthCookie(req, res);
 		setupSentry(req);
 
 		return res.status(status.FORBIDDEN).json();
 	}
 
 	setupSentry(req);
-
-	if (!req.user) {
-		return res.status(status.FORBIDDEN).json();
-	}
+	requireUser(req);
 
 	return next();
+}
+
+export function requireUser(req: Request): IUser {
+	if (!req.user) {
+		throwUnauthorizedException();
+	}
+
+	return req.user;
 }
 
 function setupSentry(req: Request) {
@@ -43,7 +60,7 @@ function setupSentry(req: Request) {
 	Sentry.getCurrentScope().setUser(user);
 }
 
-export async function isUserValid(req: Request) {
+export async function isUserValid(req: Request, options: { allowRemoved?: boolean } = {}) {
 	const cookie = zau.isProd ? 'token' : 'dev-token';
 	const token = req.cookies[cookie];
 	if (!token || token.trim() === '') {
@@ -55,9 +72,18 @@ export async function isUserValid(req: Request) {
 	}
 
 	try {
-		const decoded = jwt.verify(token, process.env['JWT_SECRET']) as UserPayload;
+		const decoded = jwt.verify(token, process.env['JWT_SECRET'], {
+			algorithms: ['HS256'],
+		}) as UserPayload;
 
-		const user = await UserModel.findOne({ cid: decoded.cid })
+		// VATSIM returns the cid as a string; tokens minted from it carry a string.
+		const cid = Number(decoded.cid);
+
+		if (!Number.isInteger(cid) || cid <= 0) {
+			return false;
+		}
+
+		const user = await UserModel.findOne({ cid })
 			.populate([
 				{
 					path: 'roles',
@@ -67,10 +93,14 @@ export async function isUserValid(req: Request) {
 				},
 			])
 			.lean({ virtuals: true })
-			.cache('10 minutes', `auth-${decoded.cid}`)
+			.cache('2 minutes', `auth-${cid}`)
 			.exec();
 
 		if (!user) {
+			return false;
+		}
+
+		if (!options.allowRemoved && user.removalDate) {
 			return false;
 		}
 
@@ -82,12 +112,7 @@ export async function isUserValid(req: Request) {
 	}
 }
 
-export function deleteAuthCookie(res: Response) {
+export function deleteAuthCookie(req: Request, res: Response) {
 	const cookie = zau.isProd ? 'token' : 'dev-token';
-	res.cookie(cookie, '', {
-		httpOnly: true,
-		maxAge: 0,
-		sameSite: true,
-		domain: process.env['DOMAIN'],
-	});
+	res.cookie(cookie, '', { ...authCookieOptions(req), maxAge: 0 });
 }

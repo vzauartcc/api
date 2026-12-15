@@ -61,6 +61,7 @@ EventSchema.virtual('user', {
 
 EventSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 const EventModel = model<IEvent, SoftDeleteModel<IEvent>>('Event', EventSchema);

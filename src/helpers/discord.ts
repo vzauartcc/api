@@ -160,6 +160,10 @@ async function getAllGuilds(): Promise<APIGuild[]> {
 	}
 }
 
+// Discord's own limits. The API stores longer event descriptions and truncates on the way out.
+export const DISCORD_EVENT_NAME_MAX = 100;
+export const DISCORD_DESCRIPTION_MAX = 1000;
+
 async function createEvent(
 	name: string,
 	description: string,
@@ -168,11 +172,8 @@ async function createEvent(
 	endTime?: Date,
 ): Promise<APIGuildScheduledEvent> {
 	try {
-		if (!name || name.length > 1000) {
-			throw new RangeError('Event name must be contain 1 to 1000 characters');
-		}
-		if (description && description.length > 1000) {
-			throw new RangeError('Event description must not exceed 1000 characters');
+		if (!name || name.length > DISCORD_EVENT_NAME_MAX) {
+			throw new RangeError(`Event name must contain 1 to ${DISCORD_EVENT_NAME_MAX} characters`);
 		}
 
 		if (Number.isNaN(startTime.getTime())) {
@@ -195,7 +196,7 @@ async function createEvent(
 		return (await discord.post(Routes.guildScheduledEvents('485491681903247361'), {
 			body: {
 				name: name.trim(),
-				description: description.trim() || '',
+				description: description.trim().slice(0, DISCORD_DESCRIPTION_MAX) || '',
 				channel_id: '523250298681294868',
 				scheduled_start_time: startTime.toISOString(),
 				scheduled_end_time: endTime?.toISOString(),
@@ -219,16 +220,11 @@ async function editEvent(
 	options: EditDiscordEventPayload,
 ): Promise<APIGuildScheduledEvent> {
 	try {
-		if (options.name !== undefined && (!options.name.trim() || options.name.length > 1000)) {
-			throw new RangeError('Event name must be contain 1 to 1000 characters');
-		}
-
 		if (
-			options.description !== undefined &&
-			options.description !== null &&
-			options.description.length > 1000
+			options.name !== undefined &&
+			(!options.name.trim() || options.name.length > DISCORD_EVENT_NAME_MAX)
 		) {
-			throw new RangeError('Event description must not exceed 1000 characters');
+			throw new RangeError(`Event name must contain 1 to ${DISCORD_EVENT_NAME_MAX} characters`);
 		}
 
 		if (options.startTime !== undefined) {
@@ -256,7 +252,9 @@ async function editEvent(
 
 		const payload = {
 			...(options.name !== undefined && { name: options.name.trim() }),
-			...(options.description !== undefined && { description: options.description }),
+			...(options.description !== undefined && {
+				description: options.description.slice(0, DISCORD_DESCRIPTION_MAX),
+			}),
 			...(options.startTime !== undefined && {
 				scheduled_start_time: options.startTime.toISOString(),
 			}),
@@ -290,27 +288,111 @@ async function deleteEvent(eventId: string) {
 	}
 }
 
+const SUPPORTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif'];
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_FETCH_TIMEOUT_MS = 5000;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function parseAllowedImageUrl(url: string): URL {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		throw new Error('Invalid image URL');
+	}
+
+	if (parsed.protocol !== 'https:') {
+		throw new Error('Image URL must use HTTPS');
+	}
+
+	const origin = process.env['S3_ORIGIN_ENDPOINT'];
+	if (!origin) {
+		throw new Error('S3 origin is not configured');
+	}
+
+	let allowed: URL;
+	try {
+		allowed = new URL(origin);
+	} catch {
+		throw new Error('S3 origin is not a valid URL');
+	}
+
+	if (parsed.origin !== allowed.origin) {
+		throw new Error('Image URL host is not allowed');
+	}
+
+	return parsed;
+}
+
+function hasExpectedMagicBytes(buffer: Buffer, contentType: string): boolean {
+	switch (contentType) {
+		case 'image/png':
+			return (
+				buffer.length >= PNG_MAGIC.length && buffer.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)
+			);
+		case 'image/jpeg':
+			return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+		case 'image/gif': {
+			const header = buffer.subarray(0, 6).toString('ascii');
+			return header === 'GIF87a' || header === 'GIF89a';
+		}
+		default:
+			return false;
+	}
+}
+
 async function imageUrlToDataUri(url?: string): Promise<string> {
 	if (!url) {
 		return '';
 	}
 
-	const response = await fetch(url);
+	const response = await fetch(parseAllowedImageUrl(url), {
+		signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS),
+		redirect: 'error',
+	});
 
 	if (!response.ok) {
 		throw new Error('Failed to fetch image');
 	}
 
-	const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() as
-		string | undefined;
+	const contentType = response.headers.get('content-type')?.split(';')[0]?.trim();
 
-	const supportedTypes = ['image/png', 'image/jpeg', 'image/gif'];
-
-	if (!contentType || !supportedTypes.includes(contentType)) {
+	if (!contentType || !SUPPORTED_IMAGE_TYPES.includes(contentType)) {
 		throw new Error('Unsupported media type');
 	}
 
-	const buffer = Buffer.from(await response.arrayBuffer());
+	const declaredLength = Number(response.headers.get('content-length'));
+	if (Number.isFinite(declaredLength) && declaredLength > MAX_IMAGE_BYTES) {
+		throw new Error('Image exceeds maximum size');
+	}
+
+	const reader = response.body?.getReader();
+	if (!reader) {
+		throw new Error('Image response has no body');
+	}
+
+	const chunks: Buffer[] = [];
+	let total = 0;
+
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) {
+			break;
+		}
+
+		total += value.byteLength;
+		if (total > MAX_IMAGE_BYTES) {
+			await reader.cancel();
+			throw new Error('Image exceeds maximum size');
+		}
+
+		chunks.push(Buffer.from(value));
+	}
+
+	const buffer = Buffer.concat(chunks);
+	if (!hasExpectedMagicBytes(buffer, contentType)) {
+		throw new Error('Invalid image content');
+	}
 
 	return `data:${contentType};base64,${buffer.toString('base64')}`;
 }

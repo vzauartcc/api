@@ -48,7 +48,7 @@ export interface IUser extends SoftDeleteDocument, ITimestamps {
 	roleCodes: string[];
 	trainingMilestones: [];
 	history: IUserHistory[];
-	lastGdrpRequest?: Date | null;
+	lastGdprRequest?: Date | null;
 
 	// Virtual Properties
 	name: string;
@@ -63,7 +63,7 @@ export interface IUser extends SoftDeleteDocument, ITimestamps {
 	isFacilityTeam: boolean;
 	ratingShort: string;
 	ratingLong: string;
-	certCodeList: string[];
+	certCodesList: string[];
 
 	roles: IRole;
 	certifications: Certification.ICertification[];
@@ -89,6 +89,17 @@ const UserHistorySchema = new Schema<IUserHistory>(
 	},
 );
 
+const DiscordInfoSchema = new Schema(
+	{
+		clientId: { type: String },
+		accessToken: { type: String },
+		refreshToken: { type: String },
+		tokenType: { type: String },
+		expires: { type: Date },
+	},
+	{ _id: false },
+);
+
 const UserSchema = new Schema<IUser>(
 	{
 		cid: { type: Number, required: true, unique: true },
@@ -104,16 +115,9 @@ const UserSchema = new Schema<IUser>(
 		joinDate: { type: Date },
 		removalDate: { type: Date },
 		prefName: { type: Boolean, default: false, required: true },
-		discordInfo: {
-			clientId: { type: String },
-			accessToken: { type: String },
-			refreshToken: { type: String },
-			tokenType: { type: String },
-			expires: { type: Date },
-			_id: false,
-		},
+		discordInfo: { type: DiscordInfoSchema, select: false },
 		discord: { type: String },
-		idsToken: { type: String },
+		idsToken: { type: String, select: false },
 		certCodes: [{ type: String, required: true }],
 		certificationDate: { type: [CertificationDateSchema], required: true, default: [] },
 		roleCodes: [{ type: String, required: true }],
@@ -128,7 +132,7 @@ const UserSchema = new Schema<IUser>(
 			default: [],
 		},
 		history: { type: [UserHistorySchema], default: [] },
-		lastGdrpRequest: { type: Date },
+		lastGdprRequest: { type: Date },
 	},
 	{
 		timestamps: true,
@@ -137,7 +141,16 @@ const UserSchema = new Schema<IUser>(
 
 UserSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
+
+UserSchema.index(
+	{ oi: 1 },
+	{
+		unique: true,
+		partialFilterExpression: { member: true, oi: { $gt: '' } },
+	},
+);
 
 UserSchema.plugin(mongooseLeanVirtuals);
 

@@ -1,10 +1,25 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
-import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
+import {
+	throwBadRequestException,
+	throwForbiddenException,
+	throwNotFoundException,
+} from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
-import { deleteFromS3, generateS3SignedUrl } from '../../helpers/s3.js';
+import {
+	deleteFromS3,
+	generateS3SignedUrl,
+	isSafeFileName,
+	isSafeKey,
+	sanitizeFileName,
+} from '../../helpers/s3.js';
+import {
+	isRestrictedCategory,
+	requireCategory,
+	requireName,
+	requireObjectId,
+} from '../../helpers/validation.js';
 import { isStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { isUserValid, requireUser } from '../../middleware/user.js';
 import { DocumentModel } from '../../models/document.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import status from '../../types/status.js';
@@ -12,17 +27,31 @@ import status from '../../types/status.js';
 const router = Router();
 const DOCUMENT_SIZE_LIMIT = 500 * 1024 * 1024;
 
-router.get('/', async (_req: Request, res: Response, next: NextFunction) => {
+function requireDocumentType(value: unknown): 'doc' | 'file' {
+	if (value !== 'doc' && value !== 'file') {
+		throwBadRequestException('Invalid document type');
+	}
+
+	return value;
+}
+
+router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const documents = await DocumentModel.find({ deletedAt: null })
 			.select('-content')
-			.sort({ category: 'asc' })
-			.sort({ name: 'asc' })
+			.sort({ category: 1, name: 1 })
 			.lean()
 			.cache('5 minutes', 'documents')
 			.exec();
 
-		return res.status(status.OK).json(documents);
+		await isUserValid(req);
+
+		// Cached rows are role-agnostic, so restricted categories are stripped after the read.
+		if (req.user && req.user.isTrainingStaff) {
+			return res.status(status.OK).json(documents);
+		}
+
+		return res.status(status.OK).json(documents.filter((d) => !isRestrictedCategory(d.category)));
 	} catch (e) {
 		return next(e);
 	}
@@ -43,6 +72,12 @@ router.get('/:slug', async (req: Request, res: Response, next: NextFunction) => 
 			throwNotFoundException('Document Not Found');
 		}
 
+		await isUserValid(req);
+
+		if (isRestrictedCategory(document.category) && (!req.user || !req.user.isTrainingStaff)) {
+			throwForbiddenException('You are not authorized to access this');
+		}
+
 		return res.status(status.OK).json(document);
 	} catch (e) {
 		return next(e);
@@ -51,9 +86,14 @@ router.get('/:slug', async (req: Request, res: Response, next: NextFunction) => 
 
 router.post('/', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const { name, category, description, content, type, fileType } = req.body;
-		if (!category) {
-			throwBadRequestException('Invalid category');
+		const user = requireUser(req);
+		const { description, content, fileType } = req.body;
+		const name = requireName(req.body.name);
+		const category = requireCategory(req.body.category);
+		const type = requireDocumentType(req.body.type);
+
+		if (isRestrictedCategory(category) && !user.isTrainingStaff) {
+			throwForbiddenException('You are not authorized to access this');
 		}
 
 		if (!content && type === 'doc') {
@@ -90,8 +130,8 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 				throwBadRequestException('File type is not supported');
 			}
 
-			if (!req.body.fileName) {
-				throwBadRequestException('File name is required');
+			if (!isSafeFileName(req.body.fileName)) {
+				throwBadRequestException('Invalid file name');
 			}
 
 			if (!req.body.fileSize) {
@@ -107,15 +147,15 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 				throwBadRequestException(`File must be less than ${DOCUMENT_SIZE_LIMIT / 1024 / 1024} MB`);
 			}
 
-			const fileName = `${Date.now()}-${req.body.fileName}`;
-			s3Url = await generateS3SignedUrl(`documents/${fileName}`, fileType, fileSize);
+			const fileName = `${Date.now()}-${sanitizeFileName(req.body.fileName)}`;
+			s3Url = await generateS3SignedUrl(`documents/${fileName}`, fileType, fileSize, 'documents');
 
 			await DocumentModel.create({
 				name,
 				category,
 				description,
 				slug,
-				author: req.user.cid,
+				author: user.cid,
 				type: 'file',
 				fileName: fileName,
 			});
@@ -126,17 +166,17 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 				description,
 				content,
 				slug,
-				author: req.user.cid,
+				author: user.cid,
 				type: 'doc',
 			});
 		}
 
-		await getCacheInstance().clear('documents');
+		await clearCachePrefix('documents');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
-			action: `%b created the document *${req.body.name}*.`,
+			action: `%b created the document *${name}*.`,
 			actionType: ACTION_TYPE.CREATE_DOCUMENT,
 		});
 
@@ -148,20 +188,29 @@ router.post('/', getUser, isStaff, async (req: Request, res: Response, next: Nex
 
 router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 			throwBadRequestException('Invalid slug');
 		}
 
-		const document = await DocumentModel.findOne({ slug: req.params['slug'] })
-			.cache('5 minutes', `documents-${req.params['slug']}`)
-			.exec();
+		const document = await DocumentModel.findOne({ slug: req.params['slug'] }).exec();
 		if (!document) {
 			throwNotFoundException('Document Not Found');
 		}
 
-		console.log(req.body);
+		console.log('Updating document', { slug: req.params['slug'], cid: req.user?.cid });
 
-		const { name, category, description, content, type, fileType } = req.body;
+		const { description, content, fileType } = req.body;
+		const name = requireName(req.body.name);
+		const category = requireCategory(req.body.category);
+		const type = requireDocumentType(req.body.type);
+
+		if (
+			(isRestrictedCategory(category) || isRestrictedCategory(document.category)) &&
+			!user.isTrainingStaff
+		) {
+			throwForbiddenException('You are not authorized to access this');
+		}
 
 		if (document.name !== name) {
 			document.name = name;
@@ -182,6 +231,11 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 			document.category = category;
 			document.description = description;
 			document.content = content;
+
+			if (document.fileName && isSafeKey(`documents/${document.fileName}`, 'documents')) {
+				await deleteFromS3(`documents/${document.fileName}`, 'documents');
+			}
+
 			delete document.fileName;
 
 			await document.save();
@@ -202,8 +256,8 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 					throwBadRequestException('File type is not supported');
 				}
 
-				if (!req.body.fileName) {
-					throwBadRequestException('File name is required');
+				if (!isSafeFileName(req.body.fileName)) {
+					throwBadRequestException('Invalid file name');
 				}
 
 				if (!req.body.fileSize) {
@@ -221,12 +275,12 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 					);
 				}
 
-				if (document.fileName) {
-					await deleteFromS3(`documents/${document.fileName}`);
+				if (document.fileName && isSafeKey(`documents/${document.fileName}`, 'documents')) {
+					await deleteFromS3(`documents/${document.fileName}`, 'documents');
 				}
 
-				const fileName = `${Date.now()}-${req.body.fileName}`;
-				s3Url = await generateS3SignedUrl(`documents/${fileName}`, fileType, fileSize);
+				const fileName = `${Date.now()}-${sanitizeFileName(req.body.fileName)}`;
+				s3Url = await generateS3SignedUrl(`documents/${fileName}`, fileType, fileSize, 'documents');
 
 				document.fileName = fileName;
 				document.type = 'file';
@@ -236,6 +290,10 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 
 				await document.save();
 			} else {
+				if (!document.fileName) {
+					throwBadRequestException('File is required');
+				}
+
 				document.type = 'file';
 				document.category = category;
 				document.description = description;
@@ -248,7 +306,7 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 		await clearCachePrefix('document');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b updated the document *${name}*.`,
 			actionType: ACTION_TYPE.UPDATE_DOCUMENT,
@@ -262,25 +320,24 @@ router.put('/:slug', getUser, isStaff, async (req: Request, res: Response, next:
 
 router.delete('/:id', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.params['id'] || req.params['id'] === 'undefined') {
-			throwBadRequestException('Invalid ID');
-		}
+		const user = requireUser(req);
+		const id = requireObjectId(req.params['id']);
 
-		const doc = await DocumentModel.findById(req.params['id']).lean().exec();
+		const doc = await DocumentModel.findById(id).lean().exec();
 		if (!doc) {
 			throwNotFoundException('Document Not Found');
 		}
 
-		if (doc.fileName) {
-			deleteFromS3(`documents/${doc.fileName}`);
+		if (doc.fileName && isSafeKey(`documents/${doc.fileName}`, 'documents')) {
+			await deleteFromS3(`documents/${doc.fileName}`, 'documents');
 		}
 
-		await DocumentModel.findByIdAndDelete(req.params['id']).exec();
+		await DocumentModel.findByIdAndDelete(id).exec();
 
 		await clearCachePrefix('document');
 
 		await DossierModel.create({
-			by: req.user.cid,
+			by: user.cid,
 			affected: -1,
 			action: `%b deleted the document *${doc.name}*.`,
 			actionType: ACTION_TYPE.DELETE_DOCUMENT,

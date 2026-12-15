@@ -1,21 +1,40 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { body, validationResult } from 'express-validator';
 import discord from '../../helpers/discord.js';
 import { throwBadRequestException, throwNotFoundException } from '../../helpers/errors.js';
-import { sanitizeInput } from '../../helpers/html.js';
+import { sanitizeInput, sanitizeTitle } from '../../helpers/html.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parsePagination } from '../../helpers/validation.js';
 import zau from '../../helpers/zau.js';
 import { isStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { NewsModel } from '../../models/news.js';
 import status from '../../types/status.js';
 
 const router = Router();
 
+const newsValidation = [
+	body('title')
+		.isString()
+		.withMessage('Title is required')
+		.trim()
+		.notEmpty()
+		.withMessage('Title is required')
+		.isLength({ max: 200 })
+		.withMessage('Title must not exceed 200 characters'),
+	body('content')
+		.isString()
+		.withMessage('Content is required')
+		.notEmpty()
+		.withMessage('Content is required')
+		.isLength({ max: 50_000 })
+		.withMessage('Content must not exceed 50000 characters'),
+];
+
 router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const page = +(req.query['page'] as string) || 1;
-		const limit = +(req.query['limit'] as string) || 20;
+		const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
 
 		const amount = await NewsModel.countDocuments({ deleted: false })
 			.cache('5 minutes', 'news-count')
@@ -36,65 +55,87 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 	}
 });
 
-router.post('/', getUser, isStaff, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		if (!req.body || !req.body.title || !req.body.content) {
-			throwBadRequestException('All field are required');
-		}
-		const { title, content } = req.body;
-		const uriSlug =
-			title
-				.replace(/\s+/g, '-')
-				.toLowerCase()
-				.replace(/^-+|-+(?=-|$)/g, '')
-				.replace(/[^a-zA-Z0-9-_]/g, '') +
-			'-' +
-			Date.now().toString().slice(-5);
-
-		await NewsModel.create({
-			title,
-			content: sanitizeInput(content),
-			uriSlug,
-			createdBy: req.user.cid,
-		});
-
-		await clearCachePrefix('news');
-
-		await DossierModel.create({
-			by: req.user.cid,
-			affected: -1,
-			action: `%b created the news item *${req.body.title}*.`,
-			actionType: ACTION_TYPE.CREATE_NEWS,
-		});
-
+router.post(
+	'/',
+	getUser,
+	isStaff,
+	newsValidation,
+	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (zau.isProd) {
-				const cleanDescription = content.replace(/<\/?[^>]+(>|$)/g, '');
-
-				await discord.sendMessage('486966861632897034', {
-					embeds: [
-						{
-							title: title,
-							description: `**News Article Published!**\n\n${cleanDescription.length > 1500 ? cleanDescription.slice(0, 1500) + '...\n\nRead the full article on the website!' : cleanDescription}`,
-							color: 39423,
-							footer: {
-								text: 'Published by ' + req.user.name,
-							},
-							url: 'https://www.zauartcc.org/news/' + uriSlug,
-							timestamp: new Date().toISOString(),
-						},
-					],
-				});
+			const user = requireUser(req);
+			const errors = validationResult(req);
+			if (!errors.isEmpty()) {
+				throwBadRequestException(
+					errors
+						.array()
+						.map((e) => e.msg)
+						.join(', '),
+				);
 			}
-		} catch (err) {
-			console.error('Error posting news article to discord', err);
-		}
 
-		return res.status(status.CREATED).json();
-	} catch (e) {
-		return next(e);
-	}
-});
+			const { title, content } = req.body ?? {};
+			const cleanTitle = sanitizeTitle(typeof title === 'string' ? title : '');
+			if (cleanTitle.length === 0) {
+				throwBadRequestException('Title must contain visible characters');
+			}
+
+			const uriSlug =
+				cleanTitle
+					.replace(/\s+/g, '-')
+					.toLowerCase()
+					.replace(/^-+|-+(?=-|$)/g, '')
+					.replace(/[^a-zA-Z0-9-_]/g, '') +
+				'-' +
+				Date.now().toString().slice(-5);
+
+			await NewsModel.create({
+				title: cleanTitle,
+				content: sanitizeInput(typeof content === 'string' ? content : ''),
+				uriSlug,
+				createdBy: user.cid,
+			});
+
+			await clearCachePrefix('news');
+
+			await DossierModel.create({
+				by: user.cid,
+				affected: -1,
+				action: `%b created the news item *${cleanTitle}*.`,
+				actionType: ACTION_TYPE.CREATE_NEWS,
+			});
+
+			try {
+				if (zau.isProd) {
+					const cleanDescription = (typeof content === 'string' ? content : '').replace(
+						/<\/?[^>]+(>|$)/g,
+						'',
+					);
+
+					await discord.sendMessage('486966861632897034', {
+						embeds: [
+							{
+								title: cleanTitle,
+								description: `**News Article Published!**\n\n${cleanDescription.length > 1500 ? cleanDescription.slice(0, 1500) + '...\n\nRead the full article on the website!' : cleanDescription}`,
+								color: 39423,
+								footer: {
+									text: 'Published by ' + user.name,
+								},
+								url: 'https://www.zauartcc.org/news/' + uriSlug,
+								timestamp: new Date().toISOString(),
+							},
+						],
+					});
+				}
+			} catch (err) {
+				console.error('Error posting news article to discord', err);
+			}
+
+			return res.status(status.CREATED).json();
+		} catch (e) {
+			return next(e);
+		}
+	},
+);
 
 router.get('/:slug', async (req: Request, res: Response, next: NextFunction) => {
 	try {
@@ -102,7 +143,10 @@ router.get('/:slug', async (req: Request, res: Response, next: NextFunction) => 
 			throwBadRequestException('Invalid slug');
 		}
 
-		const newsItem = await NewsModel.findOne({ uriSlug: req.params['slug'] })
+		const newsItem = await NewsModel.findOne({
+			uriSlug: req.params['slug'],
+			deleted: { $ne: true },
+		})
 			.populate('user', 'fname lname')
 			.lean()
 			.cache('10 minutes', `news-${req.params['slug']}`)
@@ -122,24 +166,42 @@ router.patch(
 	'/:slug',
 	getUser,
 	isStaff,
+	newsValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid slug');
 			}
 
-			const { title, content } = req.body;
-			const newsItem = await NewsModel.findOne({ uriSlug: req.params['slug'] })
-				.cache('10 minutes', `news-${req.params['slug']}`)
-				.exec();
+			const errors = validationResult(req);
+			if (!errors.isEmpty()) {
+				throwBadRequestException(
+					errors
+						.array()
+						.map((e) => e.msg)
+						.join(', '),
+				);
+			}
+
+			const { title, content } = req.body ?? {};
+			const newsItem = await NewsModel.findOne({
+				uriSlug: req.params['slug'],
+				deleted: { $ne: true },
+			}).exec();
 			if (!newsItem) {
 				throwNotFoundException('News Article Not Found');
 			}
 
-			if (newsItem.title !== title) {
-				newsItem.title = title;
+			const cleanTitle = sanitizeTitle(typeof title === 'string' ? title : '');
+			if (cleanTitle.length === 0) {
+				throwBadRequestException('Title must contain visible characters');
+			}
+
+			if (newsItem.title !== cleanTitle) {
+				newsItem.title = cleanTitle;
 				newsItem.uriSlug =
-					title
+					cleanTitle
 						.replace(/\s+/g, '-')
 						.toLowerCase()
 						.replace(/^-+|-+(?=-|$)/g, '')
@@ -148,14 +210,14 @@ router.patch(
 					Date.now().toString().slice(-5);
 			}
 
-			newsItem.content = sanitizeInput(content);
-			newsItem.createdBy = req.user.cid;
+			newsItem.content = sanitizeInput(typeof content === 'string' ? content : '');
+			newsItem.createdBy = user.cid;
 			await newsItem.save();
 
 			await clearCachePrefix('news');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b updated the news item *${newsItem.title}*.`,
 				actionType: ACTION_TYPE.UPDATE_NEWS,
@@ -174,13 +236,15 @@ router.delete(
 	isStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
 				throwBadRequestException('Invalid slug');
 			}
 
-			const newsItem = await NewsModel.findOne({ uriSlug: req.params['slug'] })
-				.cache('10 minutes', `news-${req.params['slug']}`)
-				.exec();
+			const newsItem = await NewsModel.findOne({
+				uriSlug: req.params['slug'],
+				deleted: { $ne: true },
+			}).exec();
 			if (!newsItem) {
 				throwNotFoundException('News Article Not Found');
 			}
@@ -190,7 +254,7 @@ router.delete(
 			await clearCachePrefix('news');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b deleted the news item *${newsItem.title}*.`,
 				actionType: ACTION_TYPE.DELETE_NEWS,

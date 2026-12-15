@@ -1,4 +1,5 @@
 import { Document, model, Schema, type PopulatedDoc } from 'mongoose';
+import { clearCachePrefix } from '../helpers/redis.js';
 import type { ITimestamps } from './timestamps.js';
 import type { IUser } from './user.js';
 
@@ -45,7 +46,7 @@ export const ACTION_TYPE = {
 	GENERATE_IDS_TOKEN: 39,
 	CONNECT_DISCORD: 40,
 	DISCONNECT_DISCORD: 41,
-	REQUEST_GDRP_DATA: 42,
+	REQUEST_GDPR_DATA: 42,
 	ERASE_USER_DATA: 43,
 	CREATE_WAITLIST_SIGNUP: 44,
 	MANUAL_WAITLIST_SIGNUP: 45,
@@ -97,4 +98,9 @@ DossierSchema.virtual('userAffected', {
 	foreignField: 'cid',
 	justOne: true,
 });
+
+DossierSchema.post('save', () => {
+	clearCachePrefix('dossier').catch((err) => console.error('Failed to clear dossier cache', err));
+});
+
 export const DossierModel = model<IDossier>('dossier', DossierSchema);

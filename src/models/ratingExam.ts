@@ -66,6 +66,7 @@ RatingExamSchema.virtual('certification', {
 
 RatingExamSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 export const RatingExamModel = model<IRatingExam, SoftDeleteModel<IRatingExam>>(

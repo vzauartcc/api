@@ -1,16 +1,16 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { DateTime } from 'luxon';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwInternalServerErrorException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
+import { parseDate, requireCid, requireObjectId } from '../../helpers/validation.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
-import zau from '../../helpers/zau.js';
+import zau, { ZAU_FACILITIES } from '../../helpers/zau.js';
 import { isInstructor, isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { NotificationModel } from '../../models/notification.js';
 import { SoloEndorsementModel } from '../../models/soloEndorsement.js';
@@ -18,6 +18,8 @@ import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
 
 const router = Router();
+
+const SOLO_POSITION_REGEX = /^[A-Z]{2,3}(_[A-Z0-9]{1,3})?_(DEL|GND|TWR|APP|DEP|CTR)$/;
 
 router.get(
 	'/',
@@ -49,20 +51,23 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
+			const id = requireObjectId(req.params['id']);
 
-			const solos = await SoloEndorsementModel.findById(req.params['id'])
+			const solo = await SoloEndorsementModel.findOne({
+				_id: id,
+				deleted: false,
+			})
 				.populate('student', 'fname lname')
 				.populate('instructor', 'fname lname')
-				.sort({ expires: 'desc' })
-				.limit(50)
 				.lean({ virtuals: true })
-				.cache('10 minutes', `solo-${req.params['id']}`)
+				.cache('10 minutes', `solo-${id}`)
 				.exec();
 
-			return res.status(status.OK).json(solos);
+			if (!solo) {
+				throwNotFoundException('Solo Endorsement Not Found');
+			}
+
+			return res.status(status.OK).json(solo);
 		} catch (e) {
 			return next(e);
 		}
@@ -75,27 +80,37 @@ router.post(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.body.student || !req.body.position || !req.body.expirationDate) {
 				throwBadRequestException('All fields are required');
 			}
 
-			if (!req.body.expirationDate || isNaN(Date.parse(req.body.expirationDate))) {
-				throwBadRequestException('Invalid expiration date');
+			const studentCid = requireCid(req.body.student);
+			const endDate = parseDate(req.body.expirationDate, 'expiration date');
+
+			if (
+				typeof req.body.position !== 'string' ||
+				!SOLO_POSITION_REGEX.test(req.body.position.toUpperCase()) ||
+				!ZAU_FACILITIES.includes(req.body.position.slice(0, 3).toUpperCase())
+			) {
+				throwBadRequestException('Invalid position');
 			}
 
-			const student = await UserModel.findOne({ cid: req.body.student }).exec();
+			const position = req.body.position.toUpperCase();
+
+			if (endDate.getTime() <= Date.now()) {
+				throwBadRequestException('Expiration date must be in the future');
+			}
+
+			const student = await UserModel.findOne({ cid: studentCid }).exec();
 			if (!student) {
 				throwNotFoundException('Student Not Found');
 			}
 
 			const today = new Date();
 			const maxDate = new Date(
-				today.getUTCFullYear(),
-				today.getUTCMonth(),
-				today.getUTCDate() + 45,
+				Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 45),
 			);
-
-			const endDate = new Date(req.body.expirationDate);
 
 			if (endDate.getTime() > maxDate.getTime()) {
 				throwBadRequestException('Solo endorsements cannot be issued for more than 45 days');
@@ -105,7 +120,7 @@ router.post(
 				try {
 					await vatusaApi.post('/solo', {
 						cid: student.cid,
-						position: req.body.position,
+						position,
 						expDate: DateTime.fromJSDate(endDate).toUTC().toFormat('yyyy-MM-dd'),
 					});
 				} catch (err) {
@@ -115,27 +130,29 @@ router.post(
 				}
 			}
 
-			SoloEndorsementModel.create({
+			const solo = await SoloEndorsementModel.create({
 				studentCid: student.cid,
-				instructorCid: req.user.cid,
-				position: req.body.position,
-				vatusaId: 0, // VATUSA does not return any data during creation.
+				instructorCid: user.cid,
+				position,
+				vatusaId: 0,
 				expires: endDate,
 			});
 
-			await getCacheInstance().clear('solos');
+			await clearCachePrefix('solos');
 
-			NotificationModel.create({
-				recipient: req.body.student,
+			await NotificationModel.create({
+				recipient: solo.studentCid,
 				read: false,
 				title: 'Solo Endorsement Issued',
-				content: `You have been issued a solo endorsement for <b>${req.body.position}</b> by <b>${req.user.name}</b>. It will expire on ${DateTime.fromJSDate(endDate).toUTC().toFormat(zau.DATE_FORMAT)}`,
+				content: `You have been issued a solo endorsement for <b>${solo.position}</b> by <b>${user.name}</b>. It will expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 			});
 
-			DossierModel.create({
-				by: req.user.cid,
-				affected: req.body.student,
-				action: `%b issued a solo endorsement for %a to work ${req.body.position} until ${DateTime.fromJSDate(endDate).toUTC().toFormat(zau.DATE_FORMAT)}`,
+			await clearCachePrefix(`notifications-${solo.studentCid}`);
+
+			await DossierModel.create({
+				by: user.cid,
+				affected: solo.studentCid,
+				action: `%b issued a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 				actionType: ACTION_TYPE.CREATE_SOLO_ENDORSEMENT,
 			});
 
@@ -152,6 +169,7 @@ router.patch(
 	isInstructor,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			if (!req.params['id'] || req.params['id'] === 'undefined') {
 				throwBadRequestException('Invalid ID');
 			}
@@ -170,17 +188,17 @@ router.patch(
 			const solo = await SoloEndorsementModel.findOne({
 				_id: req.params['id'],
 				deleted: false,
-			})
-				.cache('10 minutes', `solo-${req.params['id']}`)
-				.exec();
+			}).exec();
 			if (!solo) {
 				throwNotFoundException('Solo Endorsement Not Found');
 			}
 
 			const oldDate = new Date(
-				solo.createdAt.getUTCFullYear(),
-				solo.createdAt.getUTCMonth(),
-				solo.createdAt.getUTCDate() + 90,
+				Date.UTC(
+					solo.createdAt.getUTCFullYear(),
+					solo.createdAt.getUTCMonth(),
+					solo.createdAt.getUTCDate() + 90,
+				),
 			);
 
 			if (newEndDate.getTime() <= solo.expires.getTime()) {
@@ -195,16 +213,17 @@ router.patch(
 				);
 			}
 
-			solo.expires = newEndDate;
-
-			let e = '';
-
 			if (zau.isProd) {
 				if (solo.vatusaId !== 0) {
 					try {
 						await vatusaApi.delete(`/solo?id=${solo.vatusaId}`);
-					} catch (_err) {
-						// Do nothing, we don't care about this error.
+					} catch (err) {
+						// The old endorsement is replaced by the POST below, so a failed delete is not fatal.
+						console.error('error deleting vatusa solo during extension', {
+							id: solo.id,
+							vatusaId: solo.vatusaId,
+							err,
+						});
 					}
 				}
 
@@ -214,37 +233,44 @@ router.patch(
 						position: solo.position,
 						expDate: DateTime.fromJSDate(newEndDate).toUTC().toFormat('yyyy-MM-dd'),
 					});
-					solo.vatusaId = 0; // VATUSA does not return any data during creation.
 				} catch (err) {
-					e += `\n${err}`;
+					// Local record stays at its old expiry so the extension can be retried.
+					console.error('error extending vatusa solo', {
+						id: solo.id,
+						vatusaId: solo.vatusaId,
+						err,
+					});
+
+					throwInternalServerErrorException(
+						'Error updating VATUSA, manually check VATUSA and verify.',
+					);
 				}
+
+				solo.vatusaId = 0;
 			}
 
-			DossierModel.create({
-				by: req.user.cid,
-				affected: solo.studentCid,
-				action: `%b extended a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
-				actionType: ACTION_TYPE.EXTEND_SOLO_ENDORSEMENT,
-			});
-
-			NotificationModel.create({
-				recipient: solo.studentCid,
-				read: false,
-				title: 'Solo Endorsement Extended',
-				content: `You have been issued a solo endorsement for <b>${solo.position}</b> has been extended and will now expire on ${DateTime.fromJSDate(newEndDate).toUTC().toFormat(zau.DATE_FORMAT)}`,
-			});
+			solo.expires = newEndDate;
+			solo.notified = false;
 
 			await solo.save();
 
 			await clearCachePrefix('solo');
 
-			if (e !== '') {
-				console.error('error extending vatusa solo', e);
+			await NotificationModel.create({
+				recipient: solo.studentCid,
+				read: false,
+				title: 'Solo Endorsement Extended',
+				content: `You have been issued a solo endorsement for <b>${solo.position}</b> has been extended and will now expire on ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
+			});
 
-				return res
-					.status(status.INTERNAL_SERVER_ERROR)
-					.json('Error updating VATUSA, manually check VATUSA and verify.');
-			}
+			await clearCachePrefix(`notifications-${solo.studentCid}`);
+
+			await DossierModel.create({
+				by: user.cid,
+				affected: solo.studentCid,
+				action: `%b extended a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
+				actionType: ACTION_TYPE.EXTEND_SOLO_ENDORSEMENT,
+			});
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -256,43 +282,47 @@ router.patch(
 router.delete(
 	'/:id',
 	getUser,
-	isTrainingStaff,
+	isInstructor,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
+			const user = requireUser(req);
+			const id = requireObjectId(req.params['id']);
 
 			const solo = await SoloEndorsementModel.findOne({
-				_id: req.params['id'],
+				_id: id,
 				deleted: false,
-			})
-				.cache('10 minutes', `solo-${req.params['id']}`)
-				.exec();
+			}).exec();
 			if (!solo) {
 				throwNotFoundException('Solo Endorsement Not Found');
+			}
+
+			// Remote first: a VATUSA failure leaves the local record intact and retryable.
+			if (zau.isProd && solo.vatusaId) {
+				try {
+					await vatusaApi.delete(`/solo?id=${solo.vatusaId}`);
+				} catch (err) {
+					console.error('VATUSA solo delete failed', {
+						id: solo.id,
+						vatusaId: solo.vatusaId,
+						err,
+					});
+
+					throwInternalServerErrorException(
+						'Error deleting from VATUSA, manually check and verify on VATUSA',
+					);
+				}
 			}
 
 			await solo.delete();
 
 			await clearCachePrefix('solo');
 
-			DossierModel.create({
-				by: req.user.cid,
-				affected: req.body.student,
-				action: `%b deleted a solo endorsement for %a to work ${req.body.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
+			await DossierModel.create({
+				by: user.cid,
+				affected: solo.studentCid,
+				action: `%b deleted a solo endorsement for %a to work ${solo.position} until ${DateTime.fromJSDate(solo.expires).toUTC().toFormat(zau.DATE_FORMAT)}`,
 				actionType: ACTION_TYPE.DELETE_SOLO_ENDORSEMENT,
 			});
-
-			if (zau.isProd) {
-				try {
-					await vatusaApi.delete(`/solo?id=${solo.vatusaId}`);
-				} catch (_err) {
-					throwInternalServerErrorException(
-						'Error deleting from VATUSA, manually check and verify on VATUSA',
-					);
-				}
-			}
 
 			return res.sendStatus(status.NO_CONTENT);
 		} catch (e) {

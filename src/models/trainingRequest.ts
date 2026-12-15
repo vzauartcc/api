@@ -21,7 +21,7 @@ interface ITrainingRequest extends SoftDeleteDocument, ITimestamps {
 
 const TrainingRequestSchema = new Schema<ITrainingRequest>(
 	{
-		studentCid: { type: Number, required: true, ref: 'User', index: true },
+		studentCid: { type: Number, required: true, ref: 'User' },
 		instructorCid: { type: Number, ref: 'User', index: true },
 		startTime: { type: Date, required: true },
 		endTime: { type: Date, required: true },
@@ -31,8 +31,20 @@ const TrainingRequestSchema = new Schema<ITrainingRequest>(
 	{ collection: 'trainingRequests', timestamps: true },
 );
 
+TrainingRequestSchema.index({ instructorCid: 1, startTime: 1 });
+TrainingRequestSchema.index({ studentCid: 1, startTime: 1 });
+
+TrainingRequestSchema.pre('validate', function (next) {
+	if (this.startTime && this.endTime && this.endTime <= this.startTime) {
+		return next(new Error('End time must be greater than start time'));
+	}
+
+	next();
+});
+
 TrainingRequestSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 TrainingRequestSchema.virtual('milestone', {

@@ -1,23 +1,53 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { body, validationResult } from 'express-validator';
 import { isValidObjectId, Types } from 'mongoose';
-import { getCacheInstance } from '../../app.js';
 import {
 	throwBadRequestException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import { clearCacheKey } from '../../helpers/redis.js';
+import { parsePagination, requireCid } from '../../helpers/validation.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { RatingExamModel, type IRatingExam } from '../../models/ratingExam.js';
 import {
 	RatingExamAttemptModel,
+	type IRatingExamAttempt,
 	type IRatingExamAttemptIndicator,
 } from '../../models/ratingExamAttempt.js';
 import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
 
 const router = Router();
+
+const STUDENT_CIDS_CACHE_KEY = 'rating-attempt-student-cids';
+const STUDENTS_CACHE_KEY = 'rating-attempt-students';
+
+const MAX_ATTEMPT_INSERT_RETRIES = 5;
+
+function isDuplicateKeyError(error: unknown): boolean {
+	return typeof error === 'object' && error !== null && (error as { code?: number }).code === 11000;
+}
+
+async function createAttempt(values: Partial<IRatingExamAttempt>): Promise<IRatingExamAttempt> {
+	for (let i = 0; i < MAX_ATTEMPT_INSERT_RETRIES; i += 1) {
+		const previousAttempts = await RatingExamAttemptModel.countDocuments({
+			studentCid: values.studentCid,
+			ratingExamId: values.ratingExamId,
+		}).exec();
+
+		try {
+			return await RatingExamAttemptModel.create({ ...values, attempt: previousAttempts + 1 });
+		} catch (e) {
+			if (!isDuplicateKeyError(e) || i === MAX_ATTEMPT_INSERT_RETRIES - 1) {
+				throw e;
+			}
+		}
+	}
+
+	throw new Error('Failed to create practical exam attempt');
+}
 
 const createAttemptValidation = [
 	body('studentCid')
@@ -77,8 +107,7 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			const page = +(req.query['page'] as string) || 1;
-			const limit = +(req.query['limit'] as string) || 10;
+			const { page, limit } = parsePagination(req.query, { page: 1, limit: 10 });
 			const ratingExamId = (req.query['exam'] as string) || '';
 			const student = +(req.query['user'] as string) || 0;
 
@@ -118,11 +147,14 @@ router.get(
 					.exec();
 			}
 
-			const studentCids = await RatingExamAttemptModel.distinct('studentCid').exec();
+			const studentCids = await RatingExamAttemptModel.distinct('studentCid')
+				.cache('1 minute', STUDENT_CIDS_CACHE_KEY)
+				.exec();
 
 			const students = await UserModel.find({ cid: { $in: studentCids } })
 				.select('fname lname cid')
 				.lean()
+				.cache('1 minute', STUDENTS_CACHE_KEY)
 				.exec();
 
 			return res.status(status.OK).json({
@@ -138,10 +170,11 @@ router.get(
 
 router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const { cid } = req.params;
+		const user = requireUser(req);
+		const cid = requireCid(req.params['cid']);
 
-		if (Number(cid) !== req.user.cid) {
-			if (!req.user.isInstructor) {
+		if (cid !== user.cid) {
+			if (!user.isInstructor) {
 				throwForbiddenException("You are not authorized to view this user's exam attempts.");
 			}
 		}
@@ -169,6 +202,7 @@ router.get('/by-user/:cid', getUser, async (req: Request, res: Response, next: N
 
 router.get('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		if (!req.params['id'] || !isValidObjectId(req.params['id'])) {
 			throwBadRequestException('invalid id');
 		}
@@ -193,7 +227,7 @@ router.get('/:id', getUser, async (req: Request, res: Response, next: NextFuncti
 			throwNotFoundException('Attempt not found');
 		}
 
-		if (req.user.cid !== attempt.studentCid && !req.user.isTrainingStaff) {
+		if (user.cid !== attempt.studentCid && !user.isTrainingStaff) {
 			throwForbiddenException('You are not authorized to view this attempt');
 		}
 
@@ -224,6 +258,7 @@ router.post(
 	createAttemptValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -236,7 +271,7 @@ router.post(
 
 			const body: IRatingAttemptBody = req.body as IRatingAttemptBody;
 
-			if (body.studentCid === req.user.cid) {
+			if (body.studentCid === user.cid) {
 				throwForbiddenException('You cannot submit a practical exam for yourself');
 			}
 
@@ -268,22 +303,19 @@ router.post(
 
 			const data = processAttempt(ratingExam, body);
 
-			const previousAttempts = await RatingExamAttemptModel.countDocuments({
-				studentCid: student.cid,
-				ratingExamId: body.ratingExamId,
-			}).exec();
-
-			const form = await RatingExamAttemptModel.create({
+			const form = await createAttempt({
 				...data,
 				studentCid: student.cid,
-				instructorCid: req.user.cid,
+				ratingExamId: new Types.ObjectId(body.ratingExamId),
+				instructorCid: user.cid,
 				notes: body.notes || '',
 				theoryNotes: body.theoryNotes || '',
 				practicalNotes: body.practicalNotes || '',
-				attempt: previousAttempts + 1,
 			});
 
-			await getCacheInstance().clear(`rating-attempts-${body.studentCid}`);
+			await clearCacheKey(`rating-attempts-${body.studentCid}`);
+			await clearCacheKey(STUDENT_CIDS_CACHE_KEY);
+			await clearCacheKey(STUDENTS_CACHE_KEY);
 
 			return res.status(status.CREATED).json(form);
 		} catch (e) {
@@ -299,6 +331,7 @@ router.patch(
 	createAttemptValidation,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const errors = validationResult(req);
 			if (!errors.isEmpty()) {
 				throwBadRequestException(
@@ -323,14 +356,17 @@ router.patch(
 				.populate('ratingExam')
 				.populate('student')
 				.populate('instructor')
-				.cache('10 minutes', `rating-attempt-${id}`)
 				.exec();
 			if (!attempt) {
 				throwNotFoundException('Attempt not found');
 			}
 
-			if (attempt.studentCid === req.user.cid) {
+			if (attempt.studentCid === user.cid) {
 				throwForbiddenException('You cannot edit your own practical exam');
+			}
+
+			if (attempt.instructorCid !== user.cid && !user.isSeniorStaff) {
+				throwForbiddenException('Not Your Practical Exam Attempt');
 			}
 
 			// Attempts can only be edited in the first 24 hours.
@@ -350,7 +386,7 @@ router.patch(
 			const incomingIndicatorsIds = new Set(body.indicators.map((i) => i.indicatorId));
 
 			const missingIndicators = attempt.indicators.filter(
-				(i) => i.isActive && !incomingIndicatorsIds.has(i._id.toString()),
+				(i) => i.isActive && !incomingIndicatorsIds.has(i.indicatorId.toString()),
 			);
 
 			if (missingIndicators.length > 0) {
@@ -360,7 +396,10 @@ router.patch(
 			}
 
 			const ratingExam = {} as IRatingExam;
-			ratingExam.indicators = [...attempt.indicators];
+			ratingExam.indicators = attempt.indicators.map((i) => ({
+				...i.toObject(),
+				_id: i.indicatorId,
+			})) as unknown as typeof ratingExam.indicators;
 
 			const data = processAttempt(ratingExam, body);
 
@@ -376,10 +415,12 @@ router.patch(
 			attempt.theoryNotes = body.theoryNotes || '';
 			attempt.practicalNotes = body.practicalNotes || '';
 
+			attempt.editedByCid = user.cid;
+
 			await attempt.save();
 
-			await getCacheInstance().clear(`rating-attempt-${id}`);
-			await getCacheInstance().clear(`rating-attempts-${attempt.studentCid}`);
+			await clearCacheKey(`rating-attempt-${id}`);
+			await clearCacheKey(`rating-attempts-${attempt.studentCid}`);
 
 			return res.status(status.OK).json();
 		} catch (e) {

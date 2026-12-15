@@ -19,7 +19,7 @@ interface IVisitApplication extends SoftDeleteDocument, ITimestamps {
 
 const VisitApplicationSchema = new Schema<IVisitApplication>(
 	{
-		cid: { type: Number, required: true, index: true },
+		cid: { type: Number, required: true },
 		fname: { type: String, required: true },
 		lname: { type: String, required: true },
 		rating: { type: String },
@@ -30,8 +30,14 @@ const VisitApplicationSchema = new Schema<IVisitApplication>(
 	{ collection: 'visitApplications', timestamps: true },
 );
 
+VisitApplicationSchema.index(
+	{ cid: 1 },
+	{ unique: true, partialFilterExpression: { deleted: false } },
+);
+
 VisitApplicationSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 VisitApplicationSchema.virtual('user', {

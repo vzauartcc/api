@@ -26,6 +26,7 @@ const NewsSchema = new Schema<INews>(
 
 NewsSchema.plugin(MongooseDelete, {
 	deletedAt: true,
+	overrideMethods: 'all',
 });
 
 NewsSchema.virtual('user', {

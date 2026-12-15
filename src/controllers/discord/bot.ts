@@ -1,11 +1,11 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
 import discord from '../../helpers/discord.js';
 import { throwBadRequestException, throwForbiddenException } from '../../helpers/errors.js';
+import { clearCacheKey } from '../../helpers/redis.js';
 import zau from '../../helpers/zau.js';
 import { isManagement, isSeniorStaff, userOrInternalJwt } from '../../middleware/auth.js';
 import { jwtInternalAuth } from '../../middleware/internalAuth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { ControllerHoursModel } from '../../models/controllerHours.js';
 import { DiscordConfigModel } from '../../models/discordConfig.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
@@ -13,6 +13,41 @@ import { UserModel } from '../../models/user.js';
 import status from '../../types/status.js';
 
 const router = Router();
+
+const UPDATABLE_CONFIG_FIELDS = [
+	'repostChannels',
+	'managedRoles',
+	'ironMic',
+	'onlineControllers',
+	'cleanupChannels',
+	'reminderChannels',
+] as const;
+
+type UpdatableConfigField = (typeof UPDATABLE_CONFIG_FIELDS)[number];
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isUpdatableMessage = (value: unknown): boolean =>
+	isObject(value) &&
+	typeof value['channelId'] === 'string' &&
+	typeof value['messageId'] === 'string';
+
+const isManagedRoleList = (value: unknown): boolean =>
+	Array.isArray(value) &&
+	value.every(
+		(role) =>
+			isObject(role) && typeof role['key'] === 'string' && typeof role['roleId'] === 'string',
+	);
+
+const CONFIG_FIELD_VALIDATORS: Record<UpdatableConfigField, (value: unknown) => boolean> = {
+	repostChannels: isObject,
+	managedRoles: isManagedRoleList,
+	ironMic: isUpdatableMessage,
+	onlineControllers: isUpdatableMessage,
+	cleanupChannels: isObject,
+	reminderChannels: isObject,
+};
 
 router.get('/users', jwtInternalAuth, async (_req: Request, res: Response, next: NextFunction) => {
 	try {
@@ -63,7 +98,7 @@ router.get(
 							{
 								timeStart: { $gte: zau.activity.period.startOfCurrent },
 							},
-							{ timeStart: { $lte: zau.activity.period.endOfCurrent } },
+							{ timeStart: { $lt: zau.activity.period.endOfCurrent } },
 						],
 						position: { $not: /OBS/ },
 						isStudent: { $ne: true },
@@ -118,7 +153,7 @@ router.get(
 					},
 				},
 			])
-				.cache('5 minutes')
+				.cache('5 minutes', 'discord-leaderboard')
 				.exec();
 
 			const center = [];
@@ -221,24 +256,51 @@ router.put(
 	isSeniorStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { id } = req.params;
 			if (!id || Array.isArray(id) || id === 'undefined') {
 				throwBadRequestException('Invalid request');
 			}
 
-			const config = req.body;
-			if (!config) {
+			const body = req.body;
+			if (!isObject(body)) {
 				throwBadRequestException('Invalid request');
 			}
 
-			await DiscordConfigModel.findOneAndUpdate({ type: 'discord', id: id }, config, {
-				upsert: true,
-			}).exec();
+			const invalidFields = Object.keys(body).filter(
+				(field) => !(UPDATABLE_CONFIG_FIELDS as readonly string[]).includes(field),
+			);
+			if (invalidFields.length > 0) {
+				throwBadRequestException(`Invalid fields: ${invalidFields.join(', ')}`);
+			}
 
-			await getCacheInstance().clear(`discord-config-${id}`);
+			const config: Record<string, unknown> = {};
+			for (const field of UPDATABLE_CONFIG_FIELDS) {
+				if (!Object.hasOwn(body, field)) continue;
+
+				const value = body[field];
+				if (!CONFIG_FIELD_VALIDATORS[field](value)) {
+					throwBadRequestException(`Invalid ${field}`);
+				}
+
+				config[field] = value;
+			}
+
+			if (Object.keys(config).length === 0) {
+				throwBadRequestException('Invalid request');
+			}
+
+			await DiscordConfigModel.findOneAndUpdate(
+				{ type: 'discord', id: id },
+				{ $set: config },
+				{ upsert: true, runValidators: true, setDefaultsOnInsert: true },
+			).exec();
+
+			await clearCacheKey(`discord-config-${id}`);
+			await clearCacheKey('discord-configs');
 
 			await DossierModel.create({
-				by: req.user.cid,
+				by: user.cid,
 				affected: -1,
 				action: `%b updated Discord Configuration for server ${id}`,
 				actionType: ACTION_TYPE.UPDATE_DISCORD_CONFIG,
@@ -266,14 +328,17 @@ router.patch(
 				throwBadRequestException('Invalid request');
 			}
 
-			const { ironMic, onlineControllers } = req.body;
-			if (!ironMic || !onlineControllers) {
+			const { ironMic, onlineControllers } = req.body ?? {};
+			if (
+				typeof ironMic !== 'string' ||
+				ironMic.trim() === '' ||
+				typeof onlineControllers !== 'string' ||
+				onlineControllers.trim() === ''
+			) {
 				throwBadRequestException('Invalid request');
 			}
 
-			const config = await DiscordConfigModel.findOne({ type: 'discord', id: id })
-				.cache('6 hours', `discord-config-${id}`)
-				.exec();
+			const config = await DiscordConfigModel.findOne({ type: 'discord', id: id }).exec();
 			if (!config) {
 				throwBadRequestException('Invalid request');
 			}
@@ -282,7 +347,8 @@ router.patch(
 			config.onlineControllers.messageId = onlineControllers;
 			const updated = await config.save();
 
-			await getCacheInstance().clear(`discord-config-${id}`);
+			await clearCacheKey(`discord-config-${id}`);
+			await clearCacheKey('discord-configs');
 
 			return res.status(status.OK).json(updated);
 		} catch (e) {
@@ -387,6 +453,7 @@ router.post(
 	isManagement,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
+			const user = requireUser(req);
 			const { channelId, content } = req.body;
 			if (!channelId || !content) {
 				throwBadRequestException('Invalid request');
@@ -394,8 +461,8 @@ router.post(
 
 			await discord.sendMessage(channelId, { content });
 
-			DossierModel.create({
-				by: req.user.cid,
+			await DossierModel.create({
+				by: user.cid,
 				affected: -1,
 				action: `%b sent a Discord Message to ${channelId}`,
 				actionType: ACTION_TYPE.SEND_DISCORD_MESSAGE,
@@ -404,7 +471,7 @@ router.post(
 			try {
 				// Post to the logs channel
 				await discord.sendMessage('1234367676240105493', {
-					content: `**${req.user.name}** sent a message in <#${channelId}> with the following content:\n\n${content.length > 1500 ? content.slice(0, 1500) + '...' : content}`,
+					content: `**${user.name}** sent a message in <#${channelId}> with the following content:\n\n${content.length > 1500 ? content.slice(0, 1500) + '...' : content}`,
 				});
 			} catch (_e) {
 				// Do nothing

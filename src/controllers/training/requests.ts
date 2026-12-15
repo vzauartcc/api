@@ -1,14 +1,17 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { getCacheInstance } from '../../app.js';
+import { DateTime } from 'luxon';
+import { parseDate, requireObjectId } from '../../helpers/validation.js';
 import {
 	throwBadRequestException,
+	throwConflictException,
+	throwForbiddenException,
 	throwNotFoundException,
 	throwTooManyRequestsException,
 } from '../../helpers/errors.js';
-import { sendMail } from '../../helpers/mailer.js';
+import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { isTrainingStaff } from '../../middleware/auth.js';
-import getUser from '../../middleware/user.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import { NotificationModel } from '../../models/notification.js';
 import { TrainingRequestMilestoneModel } from '../../models/trainingMilestone.js';
 import { TrainingRequestModel } from '../../models/trainingRequest.js';
@@ -20,8 +23,9 @@ const router = Router();
 
 router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
+		const user = requireUser(req);
 		const upcoming = await TrainingRequestModel.find({
-			studentCid: req.user.cid,
+			studentCid: user.cid,
 			deleted: false,
 			startTime: {
 				$gt: new Date(new Date().toUTCString()), // request is in the future
@@ -31,7 +35,7 @@ router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextF
 			.populate('milestone', 'code name')
 			.sort({ startTime: 'asc' })
 			.lean()
-			.cache('10 minutes', 'training-requests')
+			.cache('10 minutes', `training-requests-${user.cid}`)
 			.exec();
 
 		return res.status(status.OK).json(upcoming);
@@ -42,17 +46,23 @@ router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextF
 
 router.post('/new', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.body.never || req.body.never) {
+		const user = requireUser(req);
+		if (!req.body?.never || req.body.never) {
 			throwBadRequestException('Temporarily Disabled');
 		}
 		if (
-			!req.body.submitter ||
+			!req.body?.submitter ||
 			!req.body.startTime ||
 			!req.body.endTime ||
 			!req.body.milestone ||
-			req.body.remarks.length > 500
+			typeof req.body.milestone !== 'string' ||
+			typeof req.body.remarks !== 'string'
 		) {
 			throwBadRequestException('All fields are required');
+		}
+
+		if (req.body.remarks.length > 500) {
+			throwBadRequestException('Remarks too long');
 		}
 
 		if (new Date(req.body.startTime) < new Date() || new Date(req.body.endTime) < new Date()) {
@@ -77,43 +87,59 @@ router.post('/new', getUser, async (req: Request, res: Response, next: NextFunct
 			throwBadRequestException('Duration must be less than 16 hours');
 		}
 
-		const totalRequests = await req.app.redis.get(`TRAININGREQ:${req.user.cid}`);
-
-		if (parseInt(totalRequests!, 10) > 5) {
-			throwTooManyRequestsException('You have requested too many session in the past 4 hours.');
-		}
-
-		req.app.redis.set(`TRAININGREQ:${req.user.cid}`, (+totalRequests! || 0) + 1);
-		req.app.redis.expire(`TRAININGREQ:${req.user.cid}`, 14400);
-
-		await TrainingRequestModel.create({
-			studentCid: req.user.cid,
-			startTime: req.body.startTime,
-			endTime: req.body.endTime,
-			milestoneCode: req.body.milestone,
-			remarks: req.body.remarks,
-		});
-		await getCacheInstance().clear('training-requests');
-
-		const student = await UserModel.findOne({ cid: req.user.cid })
+		const student = await UserModel.findOne({ cid: user.cid })
 			.select('fname lname')
 			.lean()
-			.cache('10 minutes', `training-user-${req.user.cid}`)
+			.cache('10 minutes', `user-training-${user.cid}`)
 			.exec();
 		if (!student) {
 			throwNotFoundException('Student Not Found');
 		}
 
+		const milestoneCode = req.body.milestone as string;
+
 		const milestone = await TrainingRequestMilestoneModel.findOne({
-			code: req.body.milestone,
+			code: milestoneCode,
+			isActive: true,
 		})
 			.lean()
-			.cache('1 day', `milestone-${req.body.milestone}`)
+			.cache('1 day', `milestone-${milestoneCode}`)
 			.exec();
 
 		if (!milestone) {
 			throwNotFoundException('Milestone Not Found');
 		}
+
+		const quotaKey = `TRAININGREQ:${user.cid}`;
+		const requestCount = await req.app.redis.incr(quotaKey);
+
+		if (requestCount === 1) {
+			await req.app.redis.expire(quotaKey, 14400);
+		}
+
+		if (requestCount > 5) {
+			await req.app.redis.decr(quotaKey);
+
+			throwTooManyRequestsException('You have requested too many session in the past 4 hours.');
+		}
+
+		try {
+			await TrainingRequestModel.create({
+				studentCid: user.cid,
+				startTime: new Date(req.body.startTime),
+				endTime: new Date(req.body.endTime),
+				milestoneCode,
+				remarks: req.body.remarks,
+			});
+		} catch (err) {
+			await req.app.redis.decr(quotaKey);
+
+			throw err;
+		}
+
+		await clearCachePrefix(`training-requests-${user.cid}`);
+		await clearCachePrefix('open-requests');
+		await clearCachePrefix('stats');
 
 		sendMail({
 			to: 'training@zauartcc.org',
@@ -155,23 +181,21 @@ router.get(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			const days = +(req.query['period'] as string) || 21; // days from start of CURRENT week
-			const d = new Date(Date.now()),
-				currentDay = d.getDay(),
-				diff = d.getDate() - currentDay,
-				startOfWeek = d.setDate(diff);
+			const days = +(req.query['period'] as string) || 21;
+			const startOfWeek = DateTime.utc().startOf('week');
+			const endOfRange = startOfWeek.plus({ days });
 
 			const requests = await TrainingRequestModel.find({
 				startTime: {
-					$gte: new Date(startOfWeek).toDateString(),
-					$lte: new Date(startOfWeek + days * 1000 * 60 * 60 * 24).toDateString(),
+					$gte: startOfWeek.toJSDate(),
+					$lte: endOfRange.toJSDate(),
 				},
 				instructorCid: null,
 				deleted: false,
 			})
 				.select('startTime')
 				.lean()
-				.cache('10 minutes', 'open-requests')
+				.cache('10 minutes', `open-requests-${days}`)
 				.exec();
 
 			return res.status(status.OK).json(requests);
@@ -209,7 +233,7 @@ router.get(
 				.populate('student', 'fname lname rating vis')
 				.populate('milestone', 'name code')
 				.lean()
-				.cache()
+				.cache('10 minutes', `open-requests-${paramDate}`)
 				.exec();
 
 			return res.status(status.OK).json(requests);
@@ -225,56 +249,122 @@ router.post(
 	isTrainingStaff,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (!req.params['id'] || req.params['id'] === 'undefined') {
-				throwBadRequestException('Invalid ID');
-			}
+			const user = requireUser(req);
+			const id = requireObjectId(req.params['id']);
+			const startTime = parseDate(req.body.startTime, 'start time');
+			const endTime = parseDate(req.body.endTime, 'end time');
 
-			if (new Date(req.body.startTime) >= new Date(req.body.endTime)) {
+			if (endTime <= startTime) {
 				throwBadRequestException('End time must be greater than start time');
 			}
 
-			const request = await TrainingRequestModel.findByIdAndUpdate(req.params['id'], {
-				instructorCid: req.user.cid,
-				startTime: req.body.startTime,
-				endTime: req.body.endTime,
+			if (startTime <= new Date()) {
+				throwBadRequestException('Start time must be in the future');
+			}
+
+			const duration = endTime.getTime() - startTime.getTime();
+
+			if (duration < 15 * 60 * 1000 || duration > 8 * 60 * 60 * 1000) {
+				throwBadRequestException('Duration must be between 15 minutes and 8 hours');
+			}
+
+			const target = await TrainingRequestModel.findOne({
+				_id: id,
+				deleted: false,
 			})
+				.select('studentCid instructorCid milestoneCode')
 				.lean()
 				.exec();
 
-			await getCacheInstance().clear('open-requests');
-
-			if (!request) {
+			if (!target) {
 				throwNotFoundException('Training Request Not Found');
 			}
 
+			if (target.studentCid === user.cid) {
+				throwForbiddenException('You cannot take your own training request');
+			}
+
+			if (target.instructorCid) {
+				throwConflictException('Training Request Already Taken');
+			}
+
+			const clash = await TrainingSessionModel.findOne({
+				deleted: { $ne: true },
+				$or: [{ instructorCid: user.cid }, { studentCid: target.studentCid }],
+				startTime: { $lt: endTime },
+				endTime: { $gt: startTime },
+			})
+				.select('instructorCid studentCid')
+				.lean()
+				.exec();
+
+			if (clash) {
+				throwConflictException(
+					clash.instructorCid === user.cid
+						? 'You already have a session during that time'
+						: 'The student already has a session during that time',
+				);
+			}
+
+			// Session is created first so a lost claim race can be rolled back.
 			const session = await TrainingSessionModel.create({
-				studentCid: request.studentCid,
-				instructorCid: req.user.cid,
-				startTime: req.body.startTime,
-				endTime: req.body.endTime,
-				milestoneCode: request.milestoneCode,
+				studentCid: target.studentCid,
+				instructorCid: user.cid,
+				startTime,
+				endTime,
+				milestoneCode: target.milestoneCode,
 				submitted: false,
 			});
+
+			const request = await TrainingRequestModel.findOneAndUpdate(
+				{
+					_id: id,
+					studentCid: { $ne: user.cid },
+					instructorCid: null,
+					deleted: false,
+				},
+				{
+					$set: {
+						instructorCid: user.cid,
+						startTime,
+						endTime,
+					},
+				},
+				{ new: true },
+			)
+				.lean()
+				.exec();
+
+			if (!request) {
+				await session.delete();
+				throwConflictException('Training Request Already Taken');
+			}
+
+			await clearCachePrefix('open-requests');
+			await clearCachePrefix(`training-requests-${request.studentCid}`);
+			await clearCachePrefix(`sessions-instructor-${user.cid}`);
+			await clearCachePrefix('user-sessions');
+			await clearCachePrefix('stats');
 
 			const student = await UserModel.findOne({ cid: request.studentCid })
 				.select('fname lname email')
 				.lean()
-				.cache('10 minutes', `take-${request.studentCid}`)
+				.cache('10 minutes', `user-take-${request.studentCid}`)
 				.exec();
 			if (!student) {
 				throwNotFoundException('Student Not Found');
 			}
 
-			const instructor = await UserModel.findOne({ cid: req.user.cid })
+			const instructor = await UserModel.findOne({ cid: user.cid })
 				.select('fname lname email')
 				.lean()
-				.cache('10 minutes', `take-${req.user.cid}`)
+				.cache('10 minutes', `user-take-${user.cid}`)
 				.exec();
 			if (!instructor) {
 				throwNotFoundException('Instructor Not Found');
 			}
 
-			sendMail({
+			await sendMailAndWait({
 				to: '', // Hide student and instructor emails
 				bcc: `${student.email}, ${instructor.email}`,
 				subject: 'Training Request Taken | Chicago ARTCC',
@@ -301,7 +391,7 @@ router.post(
 						hourCycle: 'h23',
 					}),
 				},
-			});
+			}).catch(() => {});
 
 			return res.status(status.OK).json();
 		} catch (e) {
@@ -312,47 +402,55 @@ router.post(
 
 router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.params['id'] || req.params['id'] === 'undefined') {
-			throwBadRequestException('Invalid ID');
-		}
+		const user = requireUser(req);
+		const id = requireObjectId(req.params['id']);
 
-		const request = await TrainingRequestModel.findById(req.params['id'])
-			.cache('10 minutes', `request-${req.params['id']}`)
-			.exec();
+		const request = await TrainingRequestModel.findOne({
+			_id: id,
+			deleted: { $ne: true },
+		}).exec();
 
 		if (!request) {
 			throwNotFoundException('Training Request Not Found');
 		}
 
-		const isSelf = req.user.cid === request.studentCid;
-
-		if (!isSelf && !req.user.isSeniorStaff) {
-			res.status(status.FORBIDDEN).json();
+		if (request.instructorCid) {
+			throwConflictException(
+				'This request has already been taken by an instructor and cannot be deleted',
+			);
 		}
 
+		const isSelf = user.cid === request.studentCid;
+
+		if (!isSelf && !user.isSeniorStaff) {
+			throwForbiddenException('You are not authorized to delete this training request');
+		}
+
+		const { studentCid } = request;
+
 		await request.delete();
-		await getCacheInstance().clear('open-requests');
-		await getCacheInstance().clear('training-requests');
-		await getCacheInstance().clear(`request-${req.params['id']}`);
+		await clearCachePrefix('open-requests');
+		await clearCachePrefix(`training-requests-${studentCid}`);
+		await clearCachePrefix('stats');
 
 		if (isSelf) {
 			await NotificationModel.create({
-				recipient: req.user.cid,
+				recipient: user.cid,
 				read: false,
 				title: 'Training Request Cancelled',
 				content: 'You have deleted your training request.',
 			});
 
-			clearCachePrefix(`notifications-${req.user.cid}`);
+			await clearCachePrefix(`notifications-${user.cid}`);
 		} else {
 			await NotificationModel.create({
 				recipient: request.studentCid,
 				read: false,
 				title: 'Training Request Cancelled',
-				content: `Your training request has been deleted by ${req.user.name}.`,
+				content: `Your training request has been deleted by ${user.name}.`,
 			});
 
-			clearCachePrefix(`notifications-${request.studentCid}`);
+			await clearCachePrefix(`notifications-${request.studentCid}`);
 		}
 
 		return res.sendStatus(status.NO_CONTENT);

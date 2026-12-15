@@ -1,11 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { Redis } from 'ioredis';
-import {
-	throwBadRequestException,
-	throwForbiddenException,
-	throwInternalServerErrorException,
-} from '../../helpers/errors.js';
-import getUser from '../../middleware/user.js';
+import { throwBadRequestException, throwForbiddenException } from '../../helpers/errors.js';
+import getUser, { requireUser } from '../../middleware/user.js';
 import status from '../../types/status.js';
 import {
 	EON_Border,
@@ -27,6 +23,15 @@ import {
 const router = Router();
 
 const DEFAULT_SECTOR = 35;
+
+const HIGH_IDS = ZAU_High.features.map((sector) => String(sector.properties.id));
+const LOW_IDS = ZAU_Low.features.map((sector) => String(sector.properties.id));
+const OWNER_VALUES = new Set([...HIGH_IDS, ...LOW_IDS, String(DEFAULT_SECTOR)]);
+
+// Corridors are owned by their parent sector, never by the request body.
+const CORRIDOR_PARENTS: Record<string, string> = { '9': '46', '6': '94' };
+const REQUIRED_HIGH_IDS = HIGH_IDS.filter((id) => !(id in CORRIDOR_PARENTS));
+
 const sectors = {
 	zau: [
 		{
@@ -986,29 +991,14 @@ router.get('/ownership', async (req: Request, res: Response, next: NextFunction)
 
 router.get('/active', async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const retval = {} as any;
-
-		const keys = await req.app.redis.keys(`split:g:*`);
-
-		if (keys.length === 0) {
-			throwInternalServerErrorException('Split not set');
-		}
-
-		for (const key of keys) {
-			const val = await req.app.redis.get(key);
-			if (key.startsWith('split:g:high:')) {
-				retval[key.replace('split:g:high:', '')] = val;
-			} else if (key.startsWith('split:g:low:')) {
-				retval[key.replace('split:g:low:', '')] = val;
-			}
-		}
+		const { high, low } = await readSplit(req.app.redis);
 
 		return res.status(status.OK).json({
 			geojson: {
 				high: ZAU_High,
 				low: ZAU_Low,
 			},
-			ownership: retval,
+			ownership: { ...high, ...low },
 		});
 	} catch (e) {
 		return next(e);
@@ -1017,36 +1007,19 @@ router.get('/active', async (req: Request, res: Response, next: NextFunction) =>
 
 router.put('/ownership', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.body || !req.body.high || !req.body.low) {
-			throwBadRequestException('Invalid request');
-		}
-
-		if (!req.user.isStaff && req.user.rating < 5) {
+		const user = requireUser(req);
+		if (!user.isStaff && user.rating < 5) {
 			throwForbiddenException();
 		}
 
-		const entries: string[] = [];
-		for (const id of Object.keys(req.body.high)) {
-			entries.push(`split:g:high:${id}`, req.body.high[id]);
-			// Boiler Climb Corridor
-			if (id === '46') {
-				entries.push(`split:g:high:9`, req.body.high[id]);
-			}
-			// IOW Climb Corridor
-			if (id === '94') {
-				entries.push(`split:g:high:6`, req.body.high[id]);
-			}
-		}
+		const high = deriveCorridors(
+			validateOwnership('high', req.body?.high, HIGH_IDS, REQUIRED_HIGH_IDS),
+		);
+		const low = validateOwnership('low', req.body?.low, LOW_IDS);
 
-		for (const id of Object.keys(req.body.low)) {
-			entries.push(`split:g:low:${id}`, req.body.low[id]);
-		}
+		await req.app.redis.mset(buildEntries(high, low));
 
-		await req.app.redis.mset(entries);
-
-		const data = await getOwnership(req.app.redis);
-
-		return res.status(status.OK).json(data);
+		return res.status(status.OK).json(await getOwnership(req.app.redis));
 	} catch (e) {
 		return next(e);
 	}
@@ -1054,7 +1027,8 @@ router.put('/ownership', getUser, async (req: Request, res: Response, next: Next
 
 router.delete('/ownership', getUser, async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		if (!req.user.isStaff && req.user.rating < 5) {
+		const user = requireUser(req);
+		if (!user.isStaff && user.rating < 5) {
 			throwForbiddenException();
 		}
 		await resetSplit(req.app.redis);
@@ -1070,56 +1044,134 @@ router.delete('/ownership', getUser, async (req: Request, res: Response, next: N
 export default router;
 
 export async function resetSplit(redis: Redis) {
-	const keys = await redis.keys(`split:g:*`);
+	const stale = await redis.keys(`split:g:*`);
+	const defaults = (ids: string[]) =>
+		Object.fromEntries(ids.map((id) => [id, String(DEFAULT_SECTOR)]));
+	const multi = redis.multi();
 
-	if (keys.length > 0) {
-		await redis.del(keys);
+	if (stale.length > 0) {
+		multi.del(...stale);
+	}
+	multi.mset(buildEntries(defaults(HIGH_IDS), defaults(LOW_IDS)));
+
+	await multi.exec();
+}
+
+// Validation guarantees a complete map, so a write is one atomic MSET.
+function buildEntries(high: Record<string, string>, low: Record<string, string>) {
+	const levels = [
+		{ level: 'high', ids: HIGH_IDS, ownership: high },
+		{ level: 'low', ids: LOW_IDS, ownership: low },
+	] as const;
+	const entries: string[] = [];
+
+	for (const { level, ids, ownership } of levels) {
+		for (const id of ids) {
+			const owner = ownership[id];
+			if (owner !== undefined) {
+				entries.push(`split:g:${level}:${id}`, owner);
+			}
+		}
 	}
 
-	// Reset back to default sector
-	for (const sector of ZAU_High.features) {
-		redis.set(`split:g:high:${sector.properties.id}`, DEFAULT_SECTOR);
+	return entries;
+}
+
+async function readLevel(redis: Redis, level: 'high' | 'low', ids: string[]) {
+	const values = await redis.mget(ids.map((id) => `split:g:${level}:${id}`));
+	const ownership: Record<string, string> = {};
+
+	for (const [index, id] of ids.entries()) {
+		ownership[id] = values[index] ?? String(DEFAULT_SECTOR);
 	}
-	for (const sector of ZAU_Low.features) {
-		redis.set(`split:g:low:${sector.properties.id}`, DEFAULT_SECTOR);
+
+	return ownership;
+}
+
+async function readSplit(redis: Redis) {
+	const [high, low] = await Promise.all([
+		readLevel(redis, 'high', HIGH_IDS),
+		readLevel(redis, 'low', LOW_IDS),
+	]);
+
+	return { high, low };
+}
+
+function validateOwnership(
+	level: 'high' | 'low',
+	value: unknown,
+	ids: string[],
+	requiredIds: string[] = ids,
+) {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		throwBadRequestException(`Invalid request: '${level}' must be an object`);
 	}
+
+	const allowed = new Set(ids);
+	const ownership: Record<string, string> = {};
+
+	for (const [id, owner] of Object.entries(value as Record<string, unknown>)) {
+		if (!allowed.has(id)) {
+			throwBadRequestException(`Invalid request: unknown ${level} sector '${id}'`);
+		}
+		if (!OWNER_VALUES.has(String(owner))) {
+			throwBadRequestException(`Invalid request: invalid owner for ${level} sector '${id}'`);
+		}
+		ownership[id] = String(owner);
+	}
+
+	const missing = requiredIds.filter((id) => ownership[id] === undefined);
+	if (missing.length > 0) {
+		throwBadRequestException(`Invalid request: missing ${level} sectors ${missing.join(', ')}`);
+	}
+
+	return ownership;
+}
+
+function deriveCorridors(high: Record<string, string>) {
+	const derived = { ...high };
+
+	for (const [corridor, parent] of Object.entries(CORRIDOR_PARENTS)) {
+		const parentOwner = high[parent];
+		if (parentOwner === undefined) {
+			delete derived[corridor];
+		} else {
+			derived[corridor] = parentOwner;
+		}
+	}
+
+	return derived;
 }
 
 async function getOwnership(redis: Redis) {
+	const { high, low } = await readSplit(redis);
+
 	const retval = {
-		zau: {
-			high: {},
-			low: {},
-		},
+		zau: { high, low },
 		zmp: {},
 		zob: {},
 		zid: {},
 		zkc: {},
 	} as any;
 
-	const keys = await redis.keys(`split:*`);
-
-	if (keys.length === 0) {
-		console.warn('Split data does not exist, setting defaults');
-		await resetSplit(redis);
-
-		return getOwnership(redis);
+	const neighborKeys = await redis.keys('split:[pcik]:*');
+	if (neighborKeys.length === 0) {
+		return retval;
 	}
 
-	for (const key of keys) {
-		const val = await redis.get(key);
-		if (key.startsWith('split:g:high:')) {
-			retval.zau.high[key.replace('split:g:high:', '')] = val;
-		} else if (key.startsWith('split:g:low:')) {
-			retval.zau.low[key.replace('split:g:low:', '')] = val;
-		} else if (key.startsWith('split:p:')) {
-			retval.zmp[key.replace('split:p:', '')] = val;
+	const values = await redis.mget(neighborKeys);
+	for (const [index, key] of neighborKeys.entries()) {
+		const value = values[index];
+		if (value === null || value === undefined) continue;
+
+		if (key.startsWith('split:p:')) {
+			retval.zmp[key.replace('split:p:', '')] = value;
 		} else if (key.startsWith('split:c:')) {
-			retval.zob[key.replace('split:c:', '')] = val;
+			retval.zob[key.replace('split:c:', '')] = value;
 		} else if (key.startsWith('split:i:')) {
-			retval.zid[key.replace('split:i:', '')] = val;
+			retval.zid[key.replace('split:i:', '')] = value;
 		} else if (key.startsWith('split:k:')) {
-			retval.zkc[key.replace('split:k:', '')] = val;
+			retval.zkc[key.replace('split:k:', '')] = value;
 		}
 	}
 
@@ -1128,20 +1180,10 @@ async function getOwnership(redis: Redis) {
 
 router.get('/isSplit', async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		const keys = await req.app.redis.keys(`split:g:*`);
+		const { high, low } = await readSplit(req.app.redis);
+		const values = [...Object.values(high), ...Object.values(low)];
 
-		if (keys.length === 0) {
-			return res.status(status.OK).json(false);
-		}
-
-		for (const key of keys) {
-			const val = await req.app.redis.get(key);
-			if (val !== '35') {
-				return res.status(status.OK).json(true);
-			}
-		}
-
-		return res.status(status.OK).json(false);
+		return res.status(status.OK).json(values.some((value) => value !== String(DEFAULT_SECTOR)));
 	} catch (e) {
 		return next(e);
 	}

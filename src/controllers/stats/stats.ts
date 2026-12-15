@@ -2,7 +2,8 @@ import axios from 'axios';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { DateTime } from 'luxon';
 import type { FlattenMaps } from 'mongoose';
-import { throwBadRequestException } from '../../helpers/errors.js';
+import { throwInternalServerErrorException } from '../../helpers/errors.js';
+import { boundedInt, requireCid } from '../../helpers/validation.js';
 import zau from '../../helpers/zau.js';
 import { hasRole, isStaff, isTrainingStaff } from '../../middleware/auth.js';
 import internalAuth from '../../middleware/internalAuth.js';
@@ -32,7 +33,49 @@ const months = [
 	'December',
 ];
 
-let testUserCID = 0;
+interface MonthBucket {
+	_id: { year: number; month: number };
+	month: string;
+	year: number;
+	total: number;
+}
+
+/**
+ * Builds the 12 month buckets for a dashboard series in UTC, newest first, so the
+ * buckets always agree with the `$month`/`$year` aggregation stage regardless of
+ * the host timezone.
+ */
+function monthBuckets<T extends object>(extra: T): (MonthBucket & T)[] {
+	return Array.from({ length: 12 }, (_, i) => {
+		const date = DateTime.utc().startOf('month').minus({ months: i });
+
+		return {
+			_id: { year: date.year, month: date.month },
+			month: months[date.month] ?? '',
+			year: date.year,
+			total: 0,
+			...extra,
+		};
+	});
+}
+
+/**
+ * Joins an aggregation result onto the UTC month buckets by year/month key instead
+ * of splicing placeholders into the source array, which keeps the series at exactly
+ * 12 entries with no missing or duplicated months.
+ */
+function fillMonthBuckets<T extends object>(
+	rows: readonly { _id: { year: number; month: number } }[],
+	extra: T,
+): (MonthBucket & T)[] {
+	const byKey = new Map(rows.map((row) => [`${row._id.year}-${row._id.month}`, row]));
+
+	return monthBuckets(extra).map((bucket) => {
+		const match = byKey.get(`${bucket._id.year}-${bucket._id.month}`);
+
+		return match ? { ...bucket, ...match } : bucket;
+	});
+}
 
 //#region Dashboards
 router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next: NextFunction) => {
@@ -40,19 +83,21 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 		const d = new Date();
 		const thisMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
 		const nextMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+		const monthKey = thisMonth.toISOString().slice(0, 7);
+
 		const totalTime = await ControllerHoursModel.aggregate([
 			{ $match: { timeStart: { $gt: thisMonth, $lt: nextMonth } } },
 			{ $project: { length: { $subtract: ['$timeEnd', '$timeStart'] } } },
 			{ $group: { _id: null, total: { $sum: '$length' } } },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', `stats-admin-total-time-${monthKey}`)
 			.exec();
 
 		const sessionCount = await ControllerHoursModel.aggregate([
 			{ $match: { timeStart: { $gt: thisMonth, $lt: nextMonth } } },
 			{ $group: { _id: null, total: { $sum: 1 } } },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', `stats-admin-session-count-${monthKey}`)
 			.exec();
 
 		const feedback = await FeedbackModel.aggregate([
@@ -72,7 +117,7 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 			{ $sort: { year: -1, month: -1 } },
 			{ $limit: 12 },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-feedback')
 			.exec();
 
 		const hours = await ControllerHoursModel.aggregate([
@@ -103,7 +148,7 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 			{ $sort: { year: -1, month: -1 } },
 			{ $limit: 12 },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-hours')
 			.exec();
 
 		for (const item of feedback) {
@@ -115,75 +160,31 @@ router.get('/admin', getUser, isStaff, async (_req: Request, res: Response, next
 		}
 
 		const homeCount = await UserModel.countDocuments({ member: true, vis: false })
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-home-count')
 			.exec();
 		const visitorCount = await UserModel.countDocuments({ member: true, vis: true })
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-visitor-count')
 			.exec();
 		const ratingCounts = await UserModel.aggregate([
 			{ $match: { member: true } },
 			{ $group: { _id: '$rating', count: { $sum: 1 } } },
 			{ $sort: { _id: -1 } },
 		])
-			.cache('10 minutes')
+			.cache('10 minutes', 'stats-admin-rating-counts')
 			.exec();
 
 		for (const item of ratingCounts) {
 			item.rating = zau.ratingsShort[item._id];
 		}
 
-		// Normalize data
-		const now = new Date();
-		for (let i = 0; i < 12; i++) {
-			const month = new Date(now.getFullYear(), now.getMonth(), 1);
-			month.setMonth(now.getMonth() - i);
-
-			const hoursData = hours[i];
-			if (
-				!hoursData ||
-				!hoursData._id ||
-				!hoursData._id.year ||
-				!hoursData._id.month ||
-				hoursData._id.year !== month.getFullYear() ||
-				hoursData._id.month !== month.getMonth() + 1
-			) {
-				hours.splice(i, 0, {
-					_id: {
-						year: month.getFullYear(),
-						month: month.getMonth() + 1,
-					},
-					total: 0,
-					month: months[month.getMonth() + 1],
-					year: month.getFullYear(),
-				});
-			}
-
-			const feedbackData = feedback[i];
-			if (
-				!feedbackData ||
-				!feedbackData._id ||
-				!feedbackData._id.year ||
-				!feedbackData._id.month ||
-				feedbackData._id.year !== month.getFullYear() ||
-				feedbackData._id.month !== month.getMonth() + 1
-			) {
-				feedback.splice(i, 0, {
-					_id: {
-						year: month.getFullYear(),
-						month: month.getMonth() + 1,
-					},
-					total: 0,
-					month: months[month.getMonth() + 1],
-					year: month.getFullYear(),
-				});
-			}
-		}
+		const hoursSeries = fillMonthBuckets(hours, {});
+		const feedbackSeries = fillMonthBuckets(feedback, {});
 
 		return res.status(status.OK).json({
-			totalTime: totalTime[0] ? Math.round(totalTime[0].total / 1000) : 1,
-			totalSessions: sessionCount[0] ? Math.round(sessionCount[0].total) : 1,
-			feedback: feedback.slice(0, 12).reverse(),
-			hours: hours.slice(0, 12).reverse(),
+			totalTime: totalTime[0] ? Math.round(totalTime[0].total / 1000) : 0,
+			totalSessions: sessionCount[0] ? Math.round(sessionCount[0].total) : 0,
+			feedback: feedbackSeries.reverse(),
+			hours: hoursSeries.reverse(),
 			counts: {
 				home: homeCount,
 				vis: visitorCount,
@@ -233,43 +234,15 @@ router.get(
 				{ $sort: { year: -1, month: -1 } },
 				{ $limit: 12 },
 			])
-				.cache('10 minutes')
+				.cache('10 minutes', 'stats-ins-sessions')
 				.exec();
 
 			for (const item of sessions) {
 				item.month = months[item.month];
 			}
 
-			// Normalize data
-			const now = new Date();
-			for (let i = 0; i < 12; i++) {
-				const month = new Date(now.getFullYear(), now.getMonth(), 1);
-				month.setMonth(now.getMonth() - i);
-
-				const sessionData = sessions[i];
-				if (
-					!sessionData ||
-					!sessionData._id ||
-					!sessionData._id.year ||
-					!sessionData._id.month ||
-					sessionData._id.year !== month.getFullYear() ||
-					sessionData._id.month !== month.getMonth() + 1
-				) {
-					sessions.splice(i, 0, {
-						_id: {
-							year: month.getFullYear(),
-							month: month.getMonth() + 1,
-						},
-						total: 0,
-						month: months[month.getMonth() + 1],
-						year: month.getFullYear(),
-						totalTime: 0,
-					});
-				}
-			}
-
 			return res.status(status.OK).json({
-				sessions: sessions.slice(0, 12).reverse(),
+				sessions: fillMonthBuckets(sessions, { totalTime: 0 }).reverse(),
 			});
 		} catch (e) {
 			return next(e);
@@ -279,8 +252,24 @@ router.get(
 //#endregion
 
 //#region Controller Activity Page
-function isExempt(user: IUser, startOfPeriod: Date) {
-	if (user.cid === testUserCID) {
+// Dev-only tracing target for /activity; never active in production.
+function resolveDebugCid(req: Request): number {
+	if (!zau.isDev) return 0;
+
+	const raw = req.query['debugCid'] ?? req.query['cid'] ?? process.env['STATS_DEBUG_CID'];
+	const cid = Number(raw);
+
+	return Number.isInteger(cid) && cid > 0 ? cid : 0;
+}
+
+function isDebugUser(cid: number, debugCid: number): boolean {
+	return debugCid !== 0 && cid === debugCid;
+}
+
+function isExempt(user: IUser, startOfPeriod: Date, debugCid = 0) {
+	const debug = isDebugUser(user.cid, debugCid);
+
+	if (debug) {
 		console.log(`Checking exemption for test user ${user.cid}`);
 		console.log(
 			`User joinDate: ${user.joinDate}, Start of ${zau.activity.period.unit}: ${startOfPeriod}`,
@@ -288,7 +277,7 @@ function isExempt(user: IUser, startOfPeriod: Date) {
 	}
 
 	if (user.joinDate && user.joinDate >= startOfPeriod) {
-		if (user.cid === testUserCID) {
+		if (debug) {
 			console.log(
 				`Test user ${user.cid} is exempt: joined during the ${zau.activity.period.unit}.`,
 			);
@@ -297,14 +286,14 @@ function isExempt(user: IUser, startOfPeriod: Date) {
 	}
 
 	if (user.certificationDate && Array.isArray(user.certificationDate)) {
-		if (user.cid === testUserCID) {
+		if (debug) {
 			console.log(`CertificationDates for test user ${user.cid}:`, user.certificationDate);
 		}
 
 		const promotedToS1 = user.certificationDate.some((cert) => {
 			const gainedDate = cert.gainedDate;
 
-			if (user.cid === testUserCID) {
+			if (debug) {
 				console.log(`Cert code: ${cert.code}, Gained Date: ${gainedDate}`);
 			}
 
@@ -312,20 +301,18 @@ function isExempt(user: IUser, startOfPeriod: Date) {
 		});
 
 		if (promotedToS1) {
-			if (user.cid === testUserCID) {
+			if (debug) {
 				console.log(
 					`Test user ${user.cid} is exempt: promoted from OBS to S1 during the ${zau.activity.period.unit}.`,
 				);
 			}
 			return true;
 		}
-	} else {
-		if (user.cid === testUserCID) {
-			console.log(`Test user ${user.cid} has no valid certificationDate array.`);
-		}
+	} else if (debug) {
+		console.log(`Test user ${user.cid} has no valid certificationDate array.`);
 	}
 
-	if (user.cid === testUserCID) console.log(`Test user ${user.cid} is not exempt.`);
+	if (debug) console.log(`Test user ${user.cid} is not exempt.`);
 	return false;
 }
 
@@ -343,30 +330,34 @@ interface UserDataMap {
 	[key: number]: UserDataEntry;
 }
 
-// Main activity API endpoint
 router.get(
 	'/activity',
 	getUser,
 	hasRole(['atm', 'datm', 'ta', 'wm']),
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			//console.log('Start processing /activity endpoint');
-			if (req.query['cid']) {
-				testUserCID = parseInt(req.query['cid'] as string, 10);
-			}
+			const debugCid = resolveDebugCid(req);
 
-			// SECTION: Get Period & Year
-			const period =
-				parseInt(req.query['period'] as string) || zau.activity.period.periodFromDate();
-			const year = parseInt(req.query['year'] as string, 10) || DateTime.utc().year;
+			const period = boundedInt(
+				req.query['period'],
+				1,
+				4,
+				zau.activity.period.periodFromDate(),
+				'period',
+			);
+			const year = boundedInt(
+				req.query['year'],
+				2010,
+				DateTime.utc().year + 1,
+				DateTime.utc().year,
+				'year',
+			);
 			const startofPeriod = zau.activity.period.periodStartFromPeriod(period, year);
 			const endOfPeriod = zau.activity.period.periodEndFromPeriod(period, year);
 			console.log(
 				`${zau.activity.period.unit}: ${period}, Year: ${year}, Start: ${startofPeriod}, End: ${endOfPeriod}`,
 			);
 
-			// SECTION: Fetch Users Data
-			//console.log('Fetching users...');
 			const users = await UserModel.find({ member: true })
 				.select(
 					'fname lname cid oi vis rating isStaff certCodes createdAt roleCodes certCodes joinDate certificationDate absence',
@@ -375,22 +366,22 @@ router.get(
 				.populate({ path: 'certificationDate', select: 'code gainedDate' })
 				.populate({
 					path: 'absence',
-					match: { expirationDate: { $gte: endOfPeriod }, deleted: false },
-					select: 'expirationDate',
+					match: {
+						createdAt: { $lt: endOfPeriod },
+						expirationDate: { $gte: startofPeriod },
+						deleted: false,
+					},
+					select: 'expirationDate createdAt',
 				})
 				.lean({ virtuals: true })
-				.cache('10 minutes')
+				.cache('10 minutes', `stats-activity-users-${period}-${year}`)
 				.exec();
 
-			//console.log(`Fetched ${users.length} users`);
-
-			// SECTION: Fetch & Process Activity and Training Data
-			//console.log('Fetching activity and training data...');
 			const [activityReduced, trainingRequests, trainingSessions, obsReduced] = await Promise.all([
 				ControllerHoursModel.aggregate([
 					{
 						$match: {
-							timeStart: { $gte: startofPeriod, $lte: endOfPeriod },
+							timeStart: { $gte: startofPeriod, $lt: endOfPeriod },
 							isStudent: { $ne: true },
 							isInstructor: { $ne: true },
 						},
@@ -405,32 +396,32 @@ router.get(
 					{ $match: { position: { $exists: true, $not: /_OBS$/ } } },
 					{ $group: { _id: '$cid', totalTime: { $sum: '$totalTime' } } },
 				])
-					.cache('10 minutes')
+					.cache('10 minutes', `stats-activity-hours-${period}-${year}`)
 					.exec(),
 				TrainingRequestModel.aggregate([
 					{
 						$match: {
-							startTime: { $gte: startofPeriod, $lte: endOfPeriod },
+							startTime: { $gte: startofPeriod, $lt: endOfPeriod },
 						},
 					},
 					{ $group: { _id: '$studentCid', totalRequests: { $sum: 1 } } },
 				])
-					.cache('10 minutes')
+					.cache('10 minutes', `stats-activity-requests-${period}-${year}`)
 					.exec(),
 				TrainingSessionModel.aggregate([
 					{
 						$match: {
-							startTime: { $gte: startofPeriod, $lte: endOfPeriod },
+							startTime: { $gte: startofPeriod, $lt: endOfPeriod },
 						},
 					},
 					{ $group: { _id: '$studentCid', totalSessions: { $sum: 1 } } },
 				])
-					.cache('10 minutes')
+					.cache('10 minutes', `stats-activity-sessions-${period}-${year}`)
 					.exec(),
 				ControllerHoursModel.aggregate([
 					{
 						$match: {
-							timeStart: { $gte: startofPeriod, $lte: endOfPeriod },
+							timeStart: { $gte: startofPeriod, $lt: endOfPeriod },
 							isStudent: { $ne: true },
 							isInstructor: { $ne: true },
 						},
@@ -445,11 +436,10 @@ router.get(
 					{ $match: { position: { $exists: true, $regex: /_OBS$/ } } },
 					{ $group: { _id: '$cid', totalTime: { $sum: '$totalTime' } } },
 				])
-					.cache('10 minutes')
+					.cache('10 minutes', `stats-activity-obs-${period}-${year}`)
 					.exec(),
 			]);
 
-			// Convert activity data into lookup objects for quick access
 			const activityMap = Object.fromEntries(
 				activityReduced.map(({ _id, totalTime }) => [_id, totalTime]),
 			);
@@ -461,25 +451,19 @@ router.get(
 			);
 			const obsMap = Object.fromEntries(obsReduced.map(({ _id, totalTime }) => [_id, totalTime]));
 
-			//console.log('Activity and training data mapped');
-
-			// SECTION: Classify Users
-			//console.log('Classifying users...');
 			const userData: UserDataMap = {};
 
 			for (const user of users) {
-				if (user.cid === testUserCID) console.log(`Processing test user: ${user.cid}`);
+				if (isDebugUser(user.cid, debugCid)) console.log(`Processing test user: ${user.cid}`);
 
 				const totalTime = activityMap[user.cid] || 0;
 				const totalRequests = trainingRequestsMap[user.cid] || 0;
 				const totalSessions = trainingSessionsMap[user.cid] || 0;
 				const obsTime = user.rating === 1 ? obsMap[user.cid] || 0 : 0;
 
-				const exempt = isExempt(user as unknown as IUser, startofPeriod);
+				const exempt = isExempt(user as unknown as IUser, startofPeriod, debugCid);
 				const protectedStatus =
-					user.isStaff ||
-					[1202744].includes(user.cid) ||
-					user.absence.some((a) => new Date(a.expirationDate) > new Date());
+					user.isStaff || user.absence.some((a) => new Date(a.expirationDate) > endOfPeriod);
 
 				userData[user.cid] = {
 					...user,
@@ -493,13 +477,13 @@ router.get(
 				};
 			}
 
-			// SECTION: Apply "Too Low" Checks (Now That All Data is Gathered)
 			Object.keys(userData).forEach((cid) => {
 				const user = userData[parseInt(cid, 10)]!;
 
 				let tooLow = false; // Default: user has enough activity
+				const debug = isDebugUser(user.cid, debugCid);
 
-				if (user.cid === testUserCID) {
+				if (debug) {
 					console.log(`\n🔍 Checking "tooLow" for Test User ${cid}`);
 					console.log(`Total Time: ${user.totalTime}s`);
 					console.log(`Total Sessions: ${user.totalSessions}`);
@@ -510,44 +494,40 @@ router.get(
 					}
 				}
 
-				// Apply tooLow checks
 				if (!user.exempt) {
 					if (user.rating === 1) {
+						// Policy: an OBS is inactive only when both the OBS time and the
+						// training session minimums are unmet.
 						if (
 							user.obsTime < zau.activity.requirements.observer.seconds &&
 							user.totalSessions < zau.activity.requirements.observer.trainingSessions
 						) {
-							if (user.cid === testUserCID) {
+							if (debug) {
 								console.log(
-									`❌ Test User ${cid} flagged tooLow: obsTime (${user.totalTime}s) is less than ${zau.activity.requirements.observer.hours} ${zau.activity.requirements.unit}`,
+									`❌ Test User ${cid} flagged tooLow: OBS time (${user.obsTime}s) and training sessions (${user.totalSessions}) both below ${zau.activity.requirements.observer.hours} ${zau.activity.requirements.unit} / ${zau.activity.requirements.observer.trainingSessions} sessions`,
 								);
 							}
 							tooLow = true;
 						}
 					} else if (user.totalTime < zau.activity.requirements.controller.seconds) {
-						if (user.cid === testUserCID) {
+						if (debug) {
 							console.log(
 								`❌ Test User ${cid} flagged tooLow: totalTime (${user.totalTime}s) is less than ${zau.activity.requirements.controller.hours} ${zau.activity.requirements.unit}`,
 							);
 						}
 						tooLow = true;
 					}
-				} else {
-					if (user.cid === testUserCID) {
-						console.log(`✅ Test User ${cid} is exempt, skipping tooLow checks.`);
-					}
+				} else if (debug) {
+					console.log(`✅ Test User ${cid} is exempt, skipping tooLow checks.`);
 				}
 
 				userData[parseInt(cid, 10)]!.tooLow = tooLow;
 
-				if (user.cid === testUserCID) {
+				if (debug) {
 					console.log(`✅ Final "tooLow" status for Test User ${cid}: ${tooLow}`);
 				}
 			});
 
-			//console.log('Final checks applied, returning data');
-
-			// SECTION: Return Final Data
 			res.status(status.OK).json({
 				activity: Object.values(userData),
 				activityPeriod: period,
@@ -568,19 +548,15 @@ router.post(
 	internalAuth,
 	async (req: Request, res: Response, next: NextFunction) => {
 		try {
-			if (
-				!req.params['cid'] ||
-				req.params['cid'] === 'undefined' ||
-				Array.isArray(req.params['cid']) ||
-				isNaN(Number(req.params['cid']))
-			) {
-				throwBadRequestException('Invalid CID');
-			}
 			const { redis } = req.app;
-			const cid = req.params['cid'];
+			const cid = requireCid(req.params['cid']);
 			const fiftyData = await getFiftyData(cid);
-			redis.set(`FIFTY:${cid}`, fiftyData);
-			redis.expire(`FIFTY:${cid}`, 86400);
+
+			await redis
+				.multi()
+				.set(`FIFTY:${cid}`, String(fiftyData))
+				.expire(`FIFTY:${cid}`, 86400)
+				.exec();
 
 			return res.status(status.CREATED).json();
 		} catch (e) {
@@ -589,13 +565,17 @@ router.post(
 	},
 );
 
-const getFiftyData = async (cid: string) => {
+const getFiftyData = async (cid: number) => {
 	const today = DateTime.utc();
 	const chkDate = today.minus({ days: 60 });
 
 	const { data: fiftyData } = await axios.get(
 		`https://api.vatsim.net/api/ratings/${cid}/atcsessions/?start=${chkDate.toISODate()}&group_by_callsign`,
 	);
+
+	if (!Array.isArray(fiftyData?.results)) {
+		throwInternalServerErrorException('VATSIM returned an unexpected payload');
+	}
 
 	let total = 0;
 

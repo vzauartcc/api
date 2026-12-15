@@ -1,11 +1,11 @@
 import axios from 'axios';
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { Redis } from 'ioredis';
 import {
 	throwBadRequestException,
 	throwForbiddenException,
 	throwNotFoundException,
 } from '../../helpers/errors.js';
+import { getSubscriber, subscribeChannel, unsubscribeChannel } from '../../helpers/redis.js';
 import zau from '../../helpers/zau.js';
 import { ConfigModel } from '../../models/config.js';
 import { PirepModel } from '../../models/pirep.js';
@@ -46,9 +46,35 @@ router.get('/aircraft', async (req: Request, res: Response, next: NextFunction) 
 	}
 });
 
-router.get('/aircraft/feed', (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const sub = new Redis(process.env['REDIS_URI']!);
+const SUBSCRIBE_TIMEOUT_MS = 5_000;
+
+type MessageBuilder = (
+	req: Request,
+	channel: string,
+	message: string,
+) => Promise<unknown> | unknown;
+
+function createStreamRoute(channels: [string, string], build: MessageBuilder) {
+	return async (req: Request, res: Response) => {
+		const sub = getSubscriber();
+		const listener = async (channel: string, message: string) => {
+			if (!channels.includes(channel)) return;
+
+			try {
+				res.write(`data: ${JSON.stringify(await build(req, channel, message))}\n\n`);
+			} catch (e) {
+				console.error(`[SSE ${req.path}]`, e);
+			}
+		};
+
+		try {
+			await Promise.race([
+				...channels.map((channel) => subscribeChannel(channel)),
+				new Promise((resolve) => setTimeout(resolve, SUBSCRIBE_TIMEOUT_MS).unref()),
+			]);
+		} catch (e) {
+			console.error(`[SSE ${req.path}] subscribe failed`, e);
+		}
 
 		res.writeHead(status.OK, {
 			'Content-Type': 'text/event-stream',
@@ -56,30 +82,28 @@ router.get('/aircraft/feed', (req: Request, res: Response, next: NextFunction) =
 			Connection: 'keep-alive',
 		});
 
-		sub.subscribe('PILOT:UPDATE', 'PILOT:DELETE');
-		sub.on('message', async (channel: string, message: any) => {
-			if (channel === 'PILOT:UPDATE') {
-				const data = await req.app.redis.hgetall(`PILOT:${message}`);
-				data['type'] = 'update';
-				res.write(`data: ${JSON.stringify(data)}\n\n`);
-			}
-			if (channel === 'PILOT:DELETE') {
-				res.write(
-					`data: ${JSON.stringify({
-						type: 'delete',
-						callsign: message,
-					})}\n\n`,
+		sub.on('message', listener);
+
+		res.on('close', () => {
+			sub.off('message', listener);
+
+			for (const channel of channels) {
+				unsubscribeChannel(channel).catch((e) =>
+					console.error(`[SSE ${req.path}] unsubscribe failed`, e),
 				);
 			}
 		});
+	};
+}
 
-		res.on('close', () => {
-			sub.disconnect();
-		});
-	} catch (e) {
-		return next(e);
-	}
-});
+router.get(
+	'/aircraft/feed',
+	createStreamRoute(['PILOT:UPDATE', 'PILOT:DELETE'], async (req, channel, message) =>
+		channel === 'PILOT:UPDATE'
+			? { ...(await req.app.redis.hgetall(`PILOT:${message}`)), type: 'update' }
+			: { type: 'delete', callsign: message },
+	),
+);
 
 router.get('/aircraft/:callsign', async (req: Request, res: Response, next: NextFunction) => {
 	try {
@@ -91,47 +115,19 @@ router.get('/aircraft/:callsign', async (req: Request, res: Response, next: Next
 	}
 });
 
-router.get('/atis', (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const sub = new Redis(process.env['REDIS_URI']!);
-
-		res.writeHead(status.OK, {
-			'Content-Type': 'text/event-stream',
-			'Cache-Control': 'no-cache',
-			Connection: 'keep-alive',
-		});
-
-		sub.subscribe('ATIS:UPDATE', 'ATIS:DELETE');
-		sub.on('message', async (channel, message) => {
-			if (channel === 'ATIS:UPDATE') {
-				const data = await req.app.redis.hgetall(`ATIS:${message}`);
-				data['type'] = 'update';
-				res.write(`data: ${JSON.stringify(data)}\n\n`);
-			}
-			if (channel === 'ATIS:DELETE') {
-				res.write(
-					`data: ${JSON.stringify({
-						type: 'delete',
-						station: message,
-					})}\n\n`,
-				);
-			}
-		});
-
-		res.on('close', () => {
-			// sub.unsubscribe('ATIS:UPDATE', 'ATIS:DELETE');
-			sub.disconnect();
-		});
-	} catch (e) {
-		return next(e);
-	}
-});
+router.get(
+	'/atis',
+	createStreamRoute(['ATIS:UPDATE', 'ATIS:DELETE'], async (req, channel, message) =>
+		channel === 'ATIS:UPDATE'
+			? { ...(await req.app.redis.hgetall(`ATIS:${message}`)), type: 'update' }
+			: { type: 'delete', station: message },
+	),
+);
 
 const acceptableAirports = zau.airports;
 router.post('/vatis', async (req: Request, res: Response, next: NextFunction) => {
 	try {
-		console.log('Received POST request at /vatis');
-		console.log('Request body: ', req.body);
+		console.log('Received POST request at /vatis', { facility: req.body?.Facility });
 
 		const { Facility, Preset, AtisLetter, AirportConditions, Notams, Timestamp, Version } =
 			req.body;
