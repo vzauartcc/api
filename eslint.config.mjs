@@ -63,14 +63,6 @@ export default defineConfig([
 			'vars-on-top': 'error',
 			'no-undef': 'error',
 
-			indent: [
-				'error',
-				'tab',
-				{
-					SwitchCase: 1,
-				},
-			],
-
 			'key-spacing': [
 				'error',
 				{

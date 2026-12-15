@@ -525,10 +525,10 @@ router.patch(
 
 			const instructor = isFirstSubmit
 				? await UserModel.findOne({ cid: session.instructorCid })
-					.select('fname lname')
-					.lean()
-					.cache('10 minutes', `user-training-${session.instructorCid}`)
-					.exec()
+						.select('fname lname')
+						.lean()
+						.cache('10 minutes', `user-training-${session.instructorCid}`)
+						.exec()
 				: null;
 
 			if (isFirstSubmit) {

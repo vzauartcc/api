@@ -255,13 +255,13 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 				selectedOptions.length === 0
 					? keepResponses
 					: [
-						...keepResponses,
-						{
-							questionId: questionId,
-							selectedOptions: selectedOptions,
-							timeSpent: existingTime + timeSpentMs,
-						},
-					];
+							...keepResponses,
+							{
+								questionId: questionId,
+								selectedOptions: selectedOptions,
+								timeSpent: existingTime + timeSpentMs,
+							},
+						];
 
 			if (!attempt.startTime) {
 				attempt.startTime = new Date();
