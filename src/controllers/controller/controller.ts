@@ -1237,6 +1237,7 @@ router.delete(
 			}
 			user.joinDate = null;
 			user.oi = '';
+			user.roleCodes = [];
 
 			await user.save();
 			await clearUserCache(user.cid);
