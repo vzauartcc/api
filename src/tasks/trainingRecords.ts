@@ -136,11 +136,7 @@ export async function syncVatusaTrainingRecords() {
 				vatusaId: { $exists: true, $nin: [null, 0] },
 			}).exec(),
 			TrainingSessionModel.find({
-				$or: [
-					{ vatusaId: { $exists: false } },
-					{ vatusaId: null },
-					{ vatusaId: 0 },
-				],
+				$or: [{ vatusaId: { $exists: false } }, { vatusaId: null }, { vatusaId: 0 }],
 			}).exec(),
 		]);
 		const zauRecords = [...linkedRecords, ...unlinkedRecords];
