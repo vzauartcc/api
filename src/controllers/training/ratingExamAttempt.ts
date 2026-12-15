@@ -397,7 +397,7 @@ router.patch(
 
 			const ratingExam = {} as IRatingExam;
 			ratingExam.indicators = attempt.indicators.map((i) => ({
-				...i,
+				...i.toObject(),
 				_id: i.indicatorId,
 			})) as unknown as typeof ratingExam.indicators;
 
