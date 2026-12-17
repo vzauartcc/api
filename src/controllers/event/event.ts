@@ -194,39 +194,15 @@ router.get('/:slug/positions', async (req: Request, res: Response, next: NextFun
 				'positions.order': -1,
 			})
 			.select('open submitted eventStart positions signups name requiresEventEndorsement')
-			.populate('positions.user', 'cid fname lname prefName roleCodes')
+			.populate('positions.user', 'cid fname lname roleCodes')
 			.populate({
 				path: 'signups.user',
-				select: 'fname lname cid vis rating certCodes prefName',
+				select: 'fname lname cid vis rating certCodes',
 				populate: { path: 'certifications' },
 			})
 			.lean({ virtuals: true })
 			.cache('1 minute', `event-positions-${req.params['slug']}`)
 			.exec();
-
-		if (event) {
-			const maskUser = (user: any) => {
-				if (!user) return user;
-
-				const { prefName, ...rest } = user;
-
-				if (prefName !== true) return rest;
-
-				const lname = String(rest.cid);
-
-				return { ...rest, lname, name: `${rest.fname} ${lname}` };
-			};
-
-			const plainEvent = event as any;
-
-			for (const position of plainEvent.positions ?? []) {
-				position.user = maskUser(position.user);
-			}
-
-			for (const signup of plainEvent.signups ?? []) {
-				signup.user = maskUser(signup.user);
-			}
-		}
 
 		return res.status(status.OK).json(event);
 	} catch (e) {
