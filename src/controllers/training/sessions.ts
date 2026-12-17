@@ -569,7 +569,7 @@ router.delete(
 				throwForbiddenException('Not Your Training Session');
 			}
 
-			if (isOtsLocked(session.ots)) {
+			if (session.submitted && isOtsLocked(session.ots)) {
 				throwForbiddenException('OTS Sessions Cannot Be Deleted');
 			}
 
