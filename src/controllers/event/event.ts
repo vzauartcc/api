@@ -197,7 +197,7 @@ router.get('/:slug/positions', async (req: Request, res: Response, next: NextFun
 			.populate('positions.user', 'cid fname lname roleCodes')
 			.populate({
 				path: 'signups.user',
-				select: 'fname lname cid vis rating certCodes',
+				select: 'fname lname cid vis rating certCodes roleCodes',
 				populate: { path: 'certifications' },
 			})
 			.lean({ virtuals: true })
