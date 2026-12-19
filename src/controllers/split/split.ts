@@ -1019,6 +1019,8 @@ router.put('/ownership', getUser, async (req: Request, res: Response, next: Next
 
 		await req.app.redis.mset(buildEntries(high, low));
 
+		await req.app.redis.lpush('dbot:update_split');
+
 		return res.status(status.OK).json(await getOwnership(req.app.redis));
 	} catch (e) {
 		return next(e);
@@ -1034,6 +1036,8 @@ router.delete('/ownership', getUser, async (req: Request, res: Response, next: N
 		await resetSplit(req.app.redis);
 
 		const ownership = await getOwnership(req.app.redis);
+
+		await req.app.redis.lpush('dbot:update_split');
 
 		return res.status(status.OK).json(ownership);
 	} catch (e) {
