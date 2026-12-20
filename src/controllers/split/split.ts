@@ -1037,8 +1037,6 @@ router.delete('/ownership', getUser, async (req: Request, res: Response, next: N
 
 		const ownership = await getOwnership(req.app.redis);
 
-		await req.app.redis.lpush('dbot:update_split');
-
 		return res.status(status.OK).json(ownership);
 	} catch (e) {
 		return next(e);
@@ -1057,6 +1055,8 @@ export async function resetSplit(redis: Redis) {
 		multi.del(...stale);
 	}
 	multi.mset(buildEntries(defaults(HIGH_IDS), defaults(LOW_IDS)));
+
+	multi.lpush('dbot:update_split');
 
 	await multi.exec();
 }
