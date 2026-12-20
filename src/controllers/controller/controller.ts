@@ -826,6 +826,7 @@ router.patch(
 				user.member = true;
 				user.homeFacility = req.body.homeFacility;
 				user.joinDate = user.joinDate ?? new Date();
+				user.removalDate = null;
 
 				const userOi = await checkOI(user);
 				if (!userOi) {
