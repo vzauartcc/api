@@ -22,7 +22,7 @@ import {
 } from '../../helpers/s3.js';
 import { parsePagination, requireCid } from '../../helpers/validation.js';
 import zau from '../../helpers/zau.js';
-import { isEventsTeam } from '../../middleware/auth.js';
+import { isEventsTeam, isMember } from '../../middleware/auth.js';
 import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import EventModel from '../../models/event.js';
@@ -210,155 +210,165 @@ router.get('/:slug/positions', async (req: Request, res: Response, next: NextFun
 	}
 });
 
-router.patch('/:slug/signup', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const user = requireUser(req);
-		if (!req.params['slug'] || req.params['slug'] === 'undefined') {
-			throwBadRequestException('Invalid event slug');
-		}
-
-		if (!Array.isArray(req.body?.requests)) {
-			throwBadRequestException('Requests must be an array');
-		}
-
-		if (!req.body.requests.every((r: unknown) => typeof r === 'string')) {
-			throwBadRequestException('Each position request must be a string');
-		}
-
-		if (req.body.requests.length > EVENT_REQUEST_MAX) {
-			throwBadRequestException(`You may only request up to ${EVENT_REQUEST_MAX} positions`);
-		}
-
-		if (user.member === false) {
-			throwForbiddenException('You must be a ZAU member to request positions for an event.');
-		}
-
-		for (const r of req.body.requests) {
-			if (r.length === 0 || r.length > EVENT_REQUEST_MAX_LENGTH) {
-				throwBadRequestException('Invalid callsign');
+router.patch(
+	'/:slug/signup',
+	getUser,
+	isMember,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const user = requireUser(req);
+			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
+				throwBadRequestException('Invalid event slug');
 			}
 
-			if (!CALLSIGN_PATTERN.test(r) && !EVENT_REQUEST_LABELS.includes(r)) {
-				throwBadRequestException('Invalid callsign');
+			if (!Array.isArray(req.body?.requests)) {
+				throwBadRequestException('Requests must be an array');
 			}
-		}
 
-		const event = await EventModel.findOneAndUpdate(
-			{
-				url: req.params['slug'],
-				deleted: false,
-				open: true,
-				eventEnd: { $gt: new Date() },
-				'signups.cid': { $ne: user.cid },
-			},
-			{
-				$push: {
-					signups: {
-						cid: user.cid,
-						requests: req.body.requests,
+			if (!req.body.requests.every((r: unknown) => typeof r === 'string')) {
+				throwBadRequestException('Each position request must be a string');
+			}
+
+			if (req.body.requests.length > EVENT_REQUEST_MAX) {
+				throwBadRequestException(`You may only request up to ${EVENT_REQUEST_MAX} positions`);
+			}
+
+			if (user.member === false) {
+				throwForbiddenException('You must be a ZAU member to request positions for an event.');
+			}
+
+			for (const r of req.body.requests) {
+				if (r.length === 0 || r.length > EVENT_REQUEST_MAX_LENGTH) {
+					throwBadRequestException('Invalid callsign');
+				}
+
+				if (!CALLSIGN_PATTERN.test(r) && !EVENT_REQUEST_LABELS.includes(r)) {
+					throwBadRequestException('Invalid callsign');
+				}
+			}
+
+			const event = await EventModel.findOneAndUpdate(
+				{
+					url: req.params['slug'],
+					deleted: false,
+					open: true,
+					eventEnd: { $gt: new Date() },
+					'signups.cid': { $ne: user.cid },
+				},
+				{
+					$push: {
+						signups: {
+							cid: user.cid,
+							requests: req.body.requests,
+						},
 					},
 				},
-			},
-			{ new: true },
-		).exec();
+				{ new: true },
+			).exec();
 
-		if (!event) {
-			// distinguish: event missing / closed / ended / already signed up
-			const exists = await EventModel.findOne({
-				url: req.params['slug'],
-				deleted: false,
-			})
-				.select('open eventEnd signups.cid')
-				.lean()
-				.exec();
+			if (!event) {
+				// distinguish: event missing / closed / ended / already signed up
+				const exists = await EventModel.findOne({
+					url: req.params['slug'],
+					deleted: false,
+				})
+					.select('open eventEnd signups.cid')
+					.lean()
+					.exec();
 
-			if (!exists) {
-				throwNotFoundException('Event Not Found');
+				if (!exists) {
+					throwNotFoundException('Event Not Found');
+				}
+
+				if (!exists.open) {
+					throwConflictException('Event signups are closed');
+				}
+
+				if (exists.eventEnd.getTime() <= Date.now()) {
+					throwConflictException('Event signups are closed');
+				}
+
+				throwConflictException('You are already signed up for this event');
 			}
 
-			if (!exists.open) {
-				throwConflictException('Event signups are closed');
-			}
+			await clearCacheKey(`event-${req.params['slug']}`);
+			await clearCacheKey(`event-positions-${req.params['slug']}`);
 
-			if (exists.eventEnd.getTime() <= Date.now()) {
-				throwConflictException('Event signups are closed');
-			}
+			await DossierModel.create({
+				by: user.cid,
+				affected: -1,
+				action: `%b signed up for the event *${event.name}*.`,
+				actionType: ACTION_TYPE.CREATE_EVENT_SIGNUP,
+			});
 
-			throwConflictException('You are already signed up for this event');
+			return res.status(status.OK).json();
+		} catch (e) {
+			return next(e);
 		}
+	},
+);
 
-		await clearCacheKey(`event-${req.params['slug']}`);
-		await clearCacheKey(`event-positions-${req.params['slug']}`);
-
-		await DossierModel.create({
-			by: user.cid,
-			affected: -1,
-			action: `%b signed up for the event *${event.name}*.`,
-			actionType: ACTION_TYPE.CREATE_EVENT_SIGNUP,
-		});
-
-		return res.status(status.OK).json();
-	} catch (e) {
-		return next(e);
-	}
-});
-
-router.delete('/:slug/signup', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const user = requireUser(req);
-		if (!req.params['slug'] || req.params['slug'] === 'undefined') {
-			throwBadRequestException('Invalid event slug');
-		}
-
-		const cid = Number(user.cid);
-
-		const event = await EventModel.findOneAndUpdate(
-			{
-				url: req.params['slug'],
-				deleted: false,
-				'signups.cid': cid,
-				'positions.takenBy': { $ne: cid },
-			},
-			{ $pull: { signups: { cid } } },
-		).exec();
-
-		if (!event) {
-			const existing = await EventModel.findOne({
-				url: req.params['slug'],
-				deleted: false,
-			})
-				.select('signups.cid positions.takenBy')
-				.lean()
-				.exec();
-
-			if (!existing) {
-				throwNotFoundException('Event Not Found');
+router.delete(
+	'/:slug/signup',
+	getUser,
+	isMember,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const user = requireUser(req);
+			if (!req.params['slug'] || req.params['slug'] === 'undefined') {
+				throwBadRequestException('Invalid event slug');
 			}
 
-			if (!existing.signups.some((signup) => Number(signup.cid) === cid)) {
-				throwNotFoundException('You are not signed up for this event');
+			const cid = Number(user.cid);
+
+			const event = await EventModel.findOneAndUpdate(
+				{
+					url: req.params['slug'],
+					deleted: false,
+					'signups.cid': cid,
+					'positions.takenBy': { $ne: cid },
+				},
+				{ $pull: { signups: { cid } } },
+			).exec();
+
+			if (!event) {
+				const existing = await EventModel.findOne({
+					url: req.params['slug'],
+					deleted: false,
+				})
+					.select('signups.cid positions.takenBy')
+					.lean()
+					.exec();
+
+				if (!existing) {
+					throwNotFoundException('Event Not Found');
+				}
+
+				if (!existing.signups.some((signup) => Number(signup.cid) === cid)) {
+					throwNotFoundException('You are not signed up for this event');
+				}
+
+				throwConflictException(
+					'You are assigned to a position for this event. Reach out to the Events Coordinator to be removed from the event.',
+				);
 			}
 
-			throwConflictException(
-				'You are assigned to a position for this event. Reach out to the Events Coordinator to be removed from the event.',
-			);
+			await clearCacheKey(`event-${req.params['slug']}`);
+			await clearCacheKey(`event-positions-${req.params['slug']}`);
+
+			await DossierModel.create({
+				by: user.cid,
+				affected: -1,
+				action: `%b deleted their signup for the event *${event.name}*.`,
+				actionType: ACTION_TYPE.DELETE_EVENT_SIGNUP,
+			});
+
+			return res.sendStatus(status.NO_CONTENT);
+		} catch (e) {
+			return next(e);
 		}
-
-		await clearCacheKey(`event-${req.params['slug']}`);
-		await clearCacheKey(`event-positions-${req.params['slug']}`);
-
-		await DossierModel.create({
-			by: user.cid,
-			affected: -1,
-			action: `%b deleted their signup for the event *${event.name}*.`,
-			actionType: ACTION_TYPE.DELETE_EVENT_SIGNUP,
-		});
-
-		return res.sendStatus(status.NO_CONTENT);
-	} catch (e) {
-		return next(e);
-	}
-});
+	},
+);
 
 router.delete(
 	'/:slug/mandelete/:cid',

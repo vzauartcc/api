@@ -60,7 +60,7 @@ function setupSentry(req: Request) {
 	Sentry.getCurrentScope().setUser(user);
 }
 
-export async function isUserValid(req: Request, options: { allowRemoved?: boolean } = {}) {
+export async function isUserValid(req: Request) {
 	const cookie = zau.isProd ? 'token' : 'dev-token';
 	const token = req.cookies[cookie];
 	if (!token || token.trim() === '') {
@@ -97,10 +97,6 @@ export async function isUserValid(req: Request, options: { allowRemoved?: boolea
 			.exec();
 
 		if (!user) {
-			return false;
-		}
-
-		if (!options.allowRemoved && user.removalDate) {
 			return false;
 		}
 

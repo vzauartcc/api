@@ -18,7 +18,7 @@ import {
 import { parsePagination, requireCid, requireObjectId } from '../../helpers/validation.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
-import { isTrainingStaff } from '../../middleware/auth.js';
+import { isMember, isTrainingStaff } from '../../middleware/auth.js';
 import getUser, { requireUser } from '../../middleware/user.js';
 import { NotificationModel } from '../../models/notification.js';
 import { TrainingRequestMilestoneModel } from '../../models/trainingMilestone.js';
@@ -199,7 +199,7 @@ router.get(
 	},
 );
 
-router.get('/past', getUser, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/past', getUser, isMember, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const user = requireUser(req);
 		const { page, limit } = parsePagination(req.query, { page: 1, limit: 20 });
@@ -315,7 +315,7 @@ router.get(
 	},
 );
 
-router.get('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/:id', getUser, isMember, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const user = requireUser(req);
 		const id = requireObjectId(req.params['id']);

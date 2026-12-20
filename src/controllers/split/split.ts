@@ -19,6 +19,7 @@ import {
 	ZOB_High,
 	ZOB_Low,
 } from './geojson.js';
+import { isMember } from '../../middleware/auth.js';
 
 const router = Router();
 
@@ -1005,43 +1006,53 @@ router.get('/active', async (req: Request, res: Response, next: NextFunction) =>
 	}
 });
 
-router.put('/ownership', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const user = requireUser(req);
-		if (!user.isStaff && user.rating < 5) {
-			throwForbiddenException();
+router.put(
+	'/ownership',
+	getUser,
+	isMember,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const user = requireUser(req);
+			if (!user.isStaff && user.rating < 5) {
+				throwForbiddenException();
+			}
+
+			const high = deriveCorridors(
+				validateOwnership('high', req.body?.high, HIGH_IDS, REQUIRED_HIGH_IDS),
+			);
+			const low = validateOwnership('low', req.body?.low, LOW_IDS);
+
+			await req.app.redis.mset(buildEntries(high, low));
+
+			await req.app.redis.lpush('dbot:update_split');
+
+			return res.status(status.OK).json(await getOwnership(req.app.redis));
+		} catch (e) {
+			return next(e);
 		}
+	},
+);
 
-		const high = deriveCorridors(
-			validateOwnership('high', req.body?.high, HIGH_IDS, REQUIRED_HIGH_IDS),
-		);
-		const low = validateOwnership('low', req.body?.low, LOW_IDS);
+router.delete(
+	'/ownership',
+	getUser,
+	isMember,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const user = requireUser(req);
+			if (!user.isStaff && user.rating < 5) {
+				throwForbiddenException();
+			}
+			await resetSplit(req.app.redis);
 
-		await req.app.redis.mset(buildEntries(high, low));
+			const ownership = await getOwnership(req.app.redis);
 
-		await req.app.redis.lpush('dbot:update_split');
-
-		return res.status(status.OK).json(await getOwnership(req.app.redis));
-	} catch (e) {
-		return next(e);
-	}
-});
-
-router.delete('/ownership', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const user = requireUser(req);
-		if (!user.isStaff && user.rating < 5) {
-			throwForbiddenException();
+			return res.status(status.OK).json(ownership);
+		} catch (e) {
+			return next(e);
 		}
-		await resetSplit(req.app.redis);
-
-		const ownership = await getOwnership(req.app.redis);
-
-		return res.status(status.OK).json(ownership);
-	} catch (e) {
-		return next(e);
-	}
-});
+	},
+);
 
 export default router;
 
