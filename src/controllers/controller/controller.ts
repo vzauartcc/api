@@ -715,6 +715,7 @@ router.patch(
 			}
 
 			const isMember = req.body.member;
+			const wasMember = user.member === true;
 
 			if (isMember) {
 				if (!Object.hasOwn(req.body, 'joinDate')) {
@@ -736,20 +737,22 @@ router.patch(
 				user.certCodes = certDates.map((c) => c.code);
 				user.certificationDate = certDates;
 
-				sendMail({
-					to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
-					subject: `New ${user.vis ? 'Visitor' : 'Member'}: ${user.name} | Chicago ARTCC`,
-					template: 'newController',
-					context: {
-						name: `${user.name}`,
-						email: user.email,
-						cid: user.cid,
-						rating: zau.ratingsShort[user.rating],
-						vis: user.vis,
-						type: user.vis ? 'visitor' : 'member',
-						home: user.homeFacility ?? '',
-					},
-				});
+				if (!wasMember) {
+					sendMail({
+						to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
+						subject: `New ${user.vis ? 'Visitor' : 'Member'}: ${user.name} | Chicago ARTCC`,
+						template: 'newController',
+						context: {
+							name: `${user.name}`,
+							email: user.email,
+							cid: user.cid,
+							rating: zau.ratingsShort[user.rating],
+							vis: user.vis,
+							type: user.vis ? 'visitor' : 'member',
+							home: user.homeFacility ?? '',
+						},
+					});
+				}
 			} else {
 				if (user.joinDate) {
 					user.history.push({
@@ -820,6 +823,8 @@ router.patch(
 				throwNotFoundException('User not found');
 			}
 
+			const wasMember = user.member === true;
+
 			user.vis = req.body.vis;
 
 			if (req.body.vis === true) {
@@ -835,20 +840,22 @@ router.patch(
 
 				user.oi = userOi;
 
-				sendMail({
-					to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
-					subject: `New Visitor: ${user.name} | Chicago ARTCC`,
-					template: 'newController',
-					context: {
-						name: `${user.name}`,
-						email: user.email,
-						cid: user.cid,
-						rating: zau.ratingsShort[user.rating],
-						vis: true,
-						type: 'visitor',
-						home: user.homeFacility ?? '',
-					},
-				});
+				if (!wasMember) {
+					sendMail({
+						to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
+						subject: `New Visitor: ${user.name} | Chicago ARTCC`,
+						template: 'newController',
+						context: {
+							name: `${user.name}`,
+							email: user.email,
+							cid: user.cid,
+							rating: zau.ratingsShort[user.rating],
+							vis: true,
+							type: 'visitor',
+							home: user.homeFacility ?? '',
+						},
+					});
+				}
 			} else {
 				user.set('homeFacility', undefined);
 
