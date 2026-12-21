@@ -706,6 +706,13 @@ router.patch(
 				throwBadRequestException('member must be a boolean');
 			}
 
+			if (typeof req.body.vis !== 'boolean') {
+				throwBadRequestException('vis must be a boolean');
+			}
+
+			const isMember = req.body.member;
+			const isVisitor = req.body.vis;
+
 			const user = await UserModel.findOne({ cid: req.params['cid'] })
 				.cache('10 minutes', `user-${req.params['cid']}`)
 				.exec();
@@ -714,46 +721,14 @@ router.patch(
 				throwNotFoundException('User not found');
 			}
 
-			const isMember = req.body.member;
 			const wasMember = user.member === true;
+			const wasVisitor = user.vis === true;
 
-			if (isMember) {
-				if (!Object.hasOwn(req.body, 'joinDate')) {
-					throwBadRequestException('Invalid joinDate');
+			if (!isMember) {
+				if (isVisitor) {
+					throwBadRequestException('A visiting controller must be a member');
 				}
 
-				const userOi = await checkOI(user);
-
-				if (!userOi) {
-					throwInternalServerErrorException('Unable to generate operating initials');
-				}
-
-				user.oi = userOi;
-				user.joinDate = req.body.joinDate || new Date();
-				user.removalDate = null;
-
-				const certDates = grantCerts(user.rating, user.certificationDate);
-
-				user.certCodes = certDates.map((c) => c.code);
-				user.certificationDate = certDates;
-
-				if (!wasMember) {
-					sendMail({
-						to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
-						subject: `New ${user.vis ? 'Visitor' : 'Member'}: ${user.name} | Chicago ARTCC`,
-						template: 'newController',
-						context: {
-							name: `${user.name}`,
-							email: user.email,
-							cid: user.cid,
-							rating: zau.ratingsShort[user.rating],
-							vis: user.vis,
-							type: user.vis ? 'visitor' : 'member',
-							home: user.homeFacility ?? '',
-						},
-					});
-				}
-			} else {
 				if (user.joinDate) {
 					user.history.push({
 						start: user.joinDate,
@@ -764,116 +739,100 @@ router.patch(
 					syncUserHistory(user.cid);
 				}
 
+				user.member = false;
 				user.joinDate = null;
 				user.removalDate = new Date();
 				user.oi = '';
 				user.roleCodes = [];
 				user.vis = false;
 				user.set('homeFacility', undefined);
+
+				await saveWithUniqueOi(user, () => user.save());
+				await clearUserCache(user.cid);
+				await clearCachePrefix('operating-initials');
+
+				await DossierModel.create({
+					by: -1,
+					affected: req.params['cid'],
+					action: `%a was removed from the roster by an external service.`,
+					actionType: ACTION_TYPE.SET_MEMBERSHIP,
+				});
+
+				req.app.redis.lpush(
+					'dbot:update_user',
+					JSON.stringify(user.toJSON({ virtuals: false, version: false })),
+				);
+
+				return res.status(status.OK).json();
 			}
 
-			user.member = isMember;
+			if (!Object.hasOwn(req.body, 'joinDate')) {
+				throwBadRequestException('Invalid joinDate');
+			}
+
+			if (isVisitor && typeof req.body.homeFacility !== 'string') {
+				throwBadRequestException('homeFacility must be a string for visiting controllers');
+			}
+
+			const userOi = await checkOI(user);
+
+			if (!userOi) {
+				throwInternalServerErrorException('Unable to generate operating initials');
+			}
+
+			user.oi = userOi;
+			user.member = true;
+			user.joinDate = req.body.joinDate || new Date();
+			user.removalDate = null;
+			user.vis = isVisitor;
+
+			if (isVisitor) {
+				user.homeFacility = req.body.homeFacility;
+			} else {
+				user.set('homeFacility', undefined);
+			}
+
+			const certDates = grantCerts(user.rating, user.certificationDate);
+
+			user.certCodes = certDates.map((c) => c.code);
+			user.certificationDate = certDates;
 
 			await saveWithUniqueOi(user, () => user.save());
-
 			await clearUserCache(user.cid);
 			await clearCachePrefix('operating-initials');
+
+			if (!wasMember) {
+				sendMail({
+					to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
+					subject: `New ${isVisitor ? 'Visitor' : 'Member'}: ${user.name} | Chicago ARTCC`,
+					template: 'newController',
+					context: {
+						name: `${user.name}`,
+						email: user.email,
+						cid: user.cid,
+						rating: zau.ratingsShort[user.rating],
+						vis: isVisitor,
+						type: isVisitor ? 'visitor' : 'member',
+						home: user.homeFacility ?? '',
+					},
+				});
+			}
 
 			await DossierModel.create({
 				by: -1,
 				affected: req.params['cid'],
-				action: `%a was ${isMember ? 'added to' : 'removed from'} the roster by an external service.`,
+				action: `%a was added to the roster by an external service.`,
 				actionType: ACTION_TYPE.SET_MEMBERSHIP,
 			});
 
-			req.app.redis.lpush(
-				'dbot:update_user',
-				JSON.stringify(user.toJSON({ virtuals: false, version: false })),
-			);
-
-			return res.status(status.OK).json();
-		} catch (e) {
-			return next(e);
-		}
-	},
-);
-
-router.patch(
-	'/:cid/visit',
-	internalAuth,
-	async (req: Request, res: Response, next: NextFunction) => {
-		try {
-			if (
-				!req.params['cid'] ||
-				req.params['cid'] === 'undefined' ||
-				isNaN(Number(req.params['cid']))
-			) {
-				throwBadRequestException('Invalid CID');
+			if (isVisitor !== wasVisitor) {
+				await DossierModel.create({
+					by: -1,
+					affected: req.params['cid'],
+					action: `%a was set as a ${isVisitor ? 'visiting controller' : 'home controller'} by an external service.`,
+					actionType: ACTION_TYPE.SET_VISIT_STATUS,
+				});
 			}
-
-			if (typeof req.body.vis !== 'boolean') {
-				throwBadRequestException('vis must be a boolean');
-			}
-
-			const user = await UserModel.findOne({ cid: req.params['cid'] })
-				.cache('10 minutes', `user-${req.params['cid']}`)
-				.exec();
-
-			if (!user) {
-				throwNotFoundException('User not found');
-			}
-
-			const wasMember = user.member === true;
-
-			user.vis = req.body.vis;
-
-			if (req.body.vis === true) {
-				user.member = true;
-				user.homeFacility = req.body.homeFacility;
-				user.joinDate = user.joinDate ?? new Date();
-				user.removalDate = null;
-
-				const userOi = await checkOI(user);
-				if (!userOi) {
-					throwInternalServerErrorException('Unable to generate operating initials');
-				}
-
-				user.oi = userOi;
-
-				if (!wasMember) {
-					sendMail({
-						to: 'atm@zauartcc.org, datm@zauartcc.org, ta@zauartcc.org',
-						subject: `New Visitor: ${user.name} | Chicago ARTCC`,
-						template: 'newController',
-						context: {
-							name: `${user.name}`,
-							email: user.email,
-							cid: user.cid,
-							rating: zau.ratingsShort[user.rating],
-							vis: true,
-							type: 'visitor',
-							home: user.homeFacility ?? '',
-						},
-					});
-				}
-			} else {
-				user.set('homeFacility', undefined);
-
-				if (user.member !== true) {
-					user.oi = '';
-				}
-			}
-
-			await saveWithUniqueOi(user, () => user.save());
-			await clearUserCache(user.cid);
-			await clearCachePrefix('operating-initials');
-
-			await DossierModel.create({
-				by: -1,
-				affected: req.params['cid'],
-				action: `%a was set as a ${req.body.vis ? 'visiting controller' : 'home controller'} by an external service.`,
-				actionType: ACTION_TYPE.SET_VISIT_STATUS,
-			});
 
 			req.app.redis.lpush(
 				'dbot:update_user',
