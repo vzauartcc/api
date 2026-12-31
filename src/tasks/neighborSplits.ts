@@ -55,6 +55,8 @@ async function msetWithTtl(redis: Redis, entries: string[]) {
 	pipeline.mset(entries);
 	keys.forEach((key) => pipeline.expire(key, 600));
 
+	pipeline.lpush('dbot:update_split');
+
 	await pipeline.exec();
 }
 

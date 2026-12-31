@@ -21,7 +21,7 @@ import {
 import { getVatsimClientId } from '../../helpers/vatsimOauth.js';
 import { vatusaApi } from '../../helpers/vatusa.js';
 import zau from '../../helpers/zau.js';
-import { userOrInternal } from '../../middleware/auth.js';
+import { isMember, userOrInternal } from '../../middleware/auth.js';
 import internalAuth from '../../middleware/internalAuth.js';
 import getUser, {
 	authCookieOptions,
@@ -132,7 +132,7 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 			return res.status(status.UNAUTHORIZED).json({ message: 'Not Logged In' });
 		}
 
-		if (!(await isUserValid(req, { allowRemoved: true })) || !req.user) {
+		if (!(await isUserValid(req)) || !req.user) {
 			deleteAuthCookie(req, res);
 
 			return res.status(status.FORBIDDEN).json();
@@ -159,26 +159,31 @@ router.get('/self', async (req: Request, res: Response, next: NextFunction) => {
 	}
 });
 
-router.post('/idsToken', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const user = requireUser(req);
-		const idsToken = randomUUID();
+router.post(
+	'/idsToken',
+	getUser,
+	isMember,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const user = requireUser(req);
+			const idsToken = randomUUID();
 
-		await UserModel.findOneAndUpdate({ cid: user.cid }, { idsToken }).exec();
-		await clearUserCache(user.cid);
+			await UserModel.findOneAndUpdate({ cid: user.cid }, { idsToken }).exec();
+			await clearUserCache(user.cid);
 
-		await DossierModel.create({
-			by: user.cid,
-			affected: -1,
-			action: `%b generated a new IDS Token.`,
-			actionType: ACTION_TYPE.GENERATE_IDS_TOKEN,
-		});
+			await DossierModel.create({
+				by: user.cid,
+				affected: -1,
+				action: `%b generated a new IDS Token.`,
+				actionType: ACTION_TYPE.GENERATE_IDS_TOKEN,
+			});
 
-		return res.status(status.CREATED).json(idsToken);
-	} catch (e) {
-		return next(e);
-	}
-});
+			return res.status(status.CREATED).json(idsToken);
+		} catch (e) {
+			return next(e);
+		}
+	},
+);
 
 //#region Login/Logout
 router.get('/login/state', async (req: Request, res: Response, next: NextFunction) => {
@@ -297,7 +302,7 @@ router.get('/logout', async (req: Request, res: Response, next: NextFunction) =>
 			throwUnauthorizedException('Not Logged In');
 		}
 
-		if (!(await isUserValid(req, { allowRemoved: true }))) {
+		if (!(await isUserValid(req))) {
 			deleteAuthCookie(req, res);
 
 			return res.status(status.FORBIDDEN).json();

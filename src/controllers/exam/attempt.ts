@@ -13,7 +13,7 @@ import {
 } from '../../helpers/exam.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
 import { parsePagination } from '../../helpers/validation.js';
-import { isTrainingStaff } from '../../middleware/auth.js';
+import { isMember, isTrainingStaff } from '../../middleware/auth.js';
 import getUser, { requireUser } from '../../middleware/user.js';
 import { ACTION_TYPE, DossierModel } from '../../models/dossier.js';
 import { ExamAttemptModel, type IExamAttempt } from '../../models/examAttempt.js';
@@ -199,7 +199,7 @@ router.get(
 	},
 );
 
-router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
+router.patch('/:id', getUser, isMember, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const user = requireUser(req);
 		const { id } = req.params;
@@ -289,32 +289,37 @@ router.patch('/:id', getUser, async (req: Request, res: Response, next: NextFunc
 });
 
 // Submit Exam Attempt
-router.post('/:id/submit', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const user = requireUser(req);
-		const { id } = req.params;
+router.post(
+	'/:id/submit',
+	getUser,
+	isMember,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const user = requireUser(req);
+			const { id } = req.params;
 
-		if (!isValidObjectId(id)) {
-			throwBadRequestException('Invalid Exam Attempt ID.');
+			if (!isValidObjectId(id)) {
+				throwBadRequestException('Invalid Exam Attempt ID.');
+			}
+
+			const attempt = await ExamAttemptModel.findOne({
+				_id: id,
+				student: user.cid,
+				status: { $nin: ['completed', 'timed_out'] },
+				deleted: { $ne: true },
+			}).exec();
+			if (!attempt) {
+				throwNotFoundException('Exam Attempt Not Found.');
+			}
+
+			await submitExam(attempt, isAttemptExpired(attempt.createdAt));
+
+			return res.status(status.OK).json();
+		} catch (e) {
+			return next(e);
 		}
-
-		const attempt = await ExamAttemptModel.findOne({
-			_id: id,
-			student: user.cid,
-			status: { $nin: ['completed', 'timed_out'] },
-			deleted: { $ne: true },
-		}).exec();
-		if (!attempt) {
-			throwNotFoundException('Exam Attempt Not Found.');
-		}
-
-		await submitExam(attempt, isAttemptExpired(attempt.createdAt));
-
-		return res.status(status.OK).json();
-	} catch (e) {
-		return next(e);
-	}
-});
+	},
+);
 
 router.delete(
 	'/:id',

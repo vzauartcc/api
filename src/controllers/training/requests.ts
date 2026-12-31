@@ -10,7 +10,7 @@ import {
 } from '../../helpers/errors.js';
 import { sendMail, sendMailAndWait } from '../../helpers/mailer.js';
 import { clearCachePrefix } from '../../helpers/redis.js';
-import { isTrainingStaff } from '../../middleware/auth.js';
+import { isMember, isTrainingStaff } from '../../middleware/auth.js';
 import getUser, { requireUser } from '../../middleware/user.js';
 import { NotificationModel } from '../../models/notification.js';
 import { TrainingRequestMilestoneModel } from '../../models/trainingMilestone.js';
@@ -21,30 +21,35 @@ import status from '../../types/status.js';
 
 const router = Router();
 
-router.get('/upcoming', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const user = requireUser(req);
-		const upcoming = await TrainingRequestModel.find({
-			studentCid: user.cid,
-			deleted: false,
-			startTime: {
-				$gt: new Date(new Date().toUTCString()), // request is in the future
-			},
-		})
-			.populate('instructor', 'fname lname cid')
-			.populate('milestone', 'code name')
-			.sort({ startTime: 'asc' })
-			.lean()
-			.cache('10 minutes', `training-requests-${user.cid}`)
-			.exec();
+router.get(
+	'/upcoming',
+	getUser,
+	isMember,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const user = requireUser(req);
+			const upcoming = await TrainingRequestModel.find({
+				studentCid: user.cid,
+				deleted: false,
+				startTime: {
+					$gt: new Date(new Date().toUTCString()), // request is in the future
+				},
+			})
+				.populate('instructor', 'fname lname cid')
+				.populate('milestone', 'code name')
+				.sort({ startTime: 'asc' })
+				.lean()
+				.cache('10 minutes', `training-requests-${user.cid}`)
+				.exec();
 
-		return res.status(status.OK).json(upcoming);
-	} catch (e) {
-		return next(e);
-	}
-});
+			return res.status(status.OK).json(upcoming);
+		} catch (e) {
+			return next(e);
+		}
+	},
+);
 
-router.post('/new', getUser, async (req: Request, res: Response, next: NextFunction) => {
+router.post('/new', getUser, isMember, async (req: Request, res: Response, next: NextFunction) => {
 	try {
 		const user = requireUser(req);
 		if (!req.body?.never || req.body.never) {
@@ -400,63 +405,68 @@ router.post(
 	},
 );
 
-router.delete('/:id', getUser, async (req: Request, res: Response, next: NextFunction) => {
-	try {
-		const user = requireUser(req);
-		const id = requireObjectId(req.params['id']);
+router.delete(
+	'/:id',
+	getUser,
+	isMember,
+	async (req: Request, res: Response, next: NextFunction) => {
+		try {
+			const user = requireUser(req);
+			const id = requireObjectId(req.params['id']);
 
-		const request = await TrainingRequestModel.findOne({
-			_id: id,
-			deleted: { $ne: true },
-		}).exec();
+			const request = await TrainingRequestModel.findOne({
+				_id: id,
+				deleted: { $ne: true },
+			}).exec();
 
-		if (!request) {
-			throwNotFoundException('Training Request Not Found');
+			if (!request) {
+				throwNotFoundException('Training Request Not Found');
+			}
+
+			if (request.instructorCid) {
+				throwConflictException(
+					'This request has already been taken by an instructor and cannot be deleted',
+				);
+			}
+
+			const isSelf = user.cid === request.studentCid;
+
+			if (!isSelf && !user.isSeniorStaff) {
+				throwForbiddenException('You are not authorized to delete this training request');
+			}
+
+			const { studentCid } = request;
+
+			await request.delete();
+			await clearCachePrefix('open-requests');
+			await clearCachePrefix(`training-requests-${studentCid}`);
+			await clearCachePrefix('stats');
+
+			if (isSelf) {
+				await NotificationModel.create({
+					recipient: user.cid,
+					read: false,
+					title: 'Training Request Cancelled',
+					content: 'You have deleted your training request.',
+				});
+
+				await clearCachePrefix(`notifications-${user.cid}`);
+			} else {
+				await NotificationModel.create({
+					recipient: request.studentCid,
+					read: false,
+					title: 'Training Request Cancelled',
+					content: `Your training request has been deleted by ${user.name}.`,
+				});
+
+				await clearCachePrefix(`notifications-${request.studentCid}`);
+			}
+
+			return res.sendStatus(status.NO_CONTENT);
+		} catch (e) {
+			return next(e);
 		}
-
-		if (request.instructorCid) {
-			throwConflictException(
-				'This request has already been taken by an instructor and cannot be deleted',
-			);
-		}
-
-		const isSelf = user.cid === request.studentCid;
-
-		if (!isSelf && !user.isSeniorStaff) {
-			throwForbiddenException('You are not authorized to delete this training request');
-		}
-
-		const { studentCid } = request;
-
-		await request.delete();
-		await clearCachePrefix('open-requests');
-		await clearCachePrefix(`training-requests-${studentCid}`);
-		await clearCachePrefix('stats');
-
-		if (isSelf) {
-			await NotificationModel.create({
-				recipient: user.cid,
-				read: false,
-				title: 'Training Request Cancelled',
-				content: 'You have deleted your training request.',
-			});
-
-			await clearCachePrefix(`notifications-${user.cid}`);
-		} else {
-			await NotificationModel.create({
-				recipient: request.studentCid,
-				read: false,
-				title: 'Training Request Cancelled',
-				content: `Your training request has been deleted by ${user.name}.`,
-			});
-
-			await clearCachePrefix(`notifications-${request.studentCid}`);
-		}
-
-		return res.sendStatus(status.NO_CONTENT);
-	} catch (e) {
-		return next(e);
-	}
-});
+	},
+);
 
 export default router;
