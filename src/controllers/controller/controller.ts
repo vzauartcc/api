@@ -417,7 +417,14 @@ router.get(
 					_id: { year: number; month: number; position: string };
 					seconds: number;
 				}>([
-					{ $match: { cid, timeEnd: { $ne: null } } },
+					{
+						$match: {
+							cid,
+							timeEnd: { $ne: null },
+							isStudent: { $ne: true },
+							isInstructor: { $ne: true },
+						},
+					},
 					{
 						$group: {
 							_id: {
@@ -438,6 +445,8 @@ router.get(
 				ControllerHoursModel.countDocuments({
 					cid,
 					timeEnd: { $ne: null },
+					isStudent: { $ne: true },
+					isInstructor: { $ne: true },
 					position: { $regex: /(del|gnd|twr|dep|app|ctr)$/i },
 				})
 					.cache('5 minutes', `controller-hours-count-${cid}-v2`)
