@@ -1024,7 +1024,7 @@ router.put(
 
 			await req.app.redis.mset(buildEntries(high, low));
 
-			await req.app.redis.lpush('dbot:update_split');
+			await req.app.redis.lpush('dbot:update_split', '1');
 
 			return res.status(status.OK).json(await getOwnership(req.app.redis));
 		} catch (e) {
@@ -1067,7 +1067,7 @@ export async function resetSplit(redis: Redis) {
 	}
 	multi.mset(buildEntries(defaults(HIGH_IDS), defaults(LOW_IDS)));
 
-	multi.lpush('dbot:update_split');
+	multi.lpush('dbot:update_split', '1');
 
 	await multi.exec();
 }
