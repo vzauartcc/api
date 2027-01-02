@@ -21,20 +21,60 @@ interface ZOBSplit {
 	}[];
 }
 
-interface ZIDSplitList {
-	id: string;
-	isPublished: boolean;
-	isDefault: boolean;
+interface VnasConfiguration {
+	dataApiBaseUrl: string;
+	environments: {
+		name: string;
+		apiBaseUrl: string;
+		isDisabled: boolean;
+		isPrimary?: boolean;
+	}[];
 }
 
-interface ZIDSplit {
-	groups: {
+interface VnasActiveConfiguration {
+	id: string | null;
+	activationTime: string | null;
+	overrides?: {
+		owningSectorId: string;
+		sectorIds?: string[];
+		favIds?: string[];
+	}[];
+}
+
+interface VnasArtcc {
+	airspaceConfigurations?: {
+		id: string;
 		name: string;
-		areas: {
-			short: string;
-			category: string;
+		isPublished?: boolean;
+		sectorAssignments?: {
+			owningSectorId: string;
+			assignedIds?: string[];
 		}[];
 	}[];
+}
+
+interface ZidSectorAssignment {
+	owningSectorId: string;
+	assignedIds: string[];
+}
+
+const ZID_ARTCC_CACHE_TTL_MS = 60 * 60 * 1000;
+
+let zidArtccCache: { data: VnasArtcc; fetchedAt: number } | null = null;
+
+async function getZidArtcc(dataApiBaseUrl: string, forceRefresh = false) {
+	if (
+		!forceRefresh &&
+		zidArtccCache &&
+		Date.now() - zidArtccCache.fetchedAt < ZID_ARTCC_CACHE_TTL_MS
+	) {
+		return zidArtccCache.data;
+	}
+
+	const { data } = await axios.get<VnasArtcc>(`${dataApiBaseUrl}/artccs/ZID`);
+	zidArtccCache = { data, fetchedAt: Date.now() };
+
+	return data;
 }
 
 interface ZKCSplit {
@@ -55,7 +95,7 @@ async function msetWithTtl(redis: Redis, entries: string[]) {
 	pipeline.mset(entries);
 	keys.forEach((key) => pipeline.expire(key, 600));
 
-	pipeline.lpush('dbot:update_split');
+	pipeline.lpush('dbot:update_split', '1');
 
 	await pipeline.exec();
 }
@@ -114,38 +154,86 @@ export async function getNeighborSplits(redis: Redis) {
 	}
 
 	try {
-		const { data: zidSplitList } = await axios.get<ZIDSplitList[]>(
-			'https://tools.flyindycenter.com/api/splits',
+		const { data: vnasConfiguration } = await axios.get<VnasConfiguration>(
+			'https://configuration.vnas.vatsim.net/',
 		);
 
-		const activeSplit = zidSplitList?.find((s) => s.isDefault === true && s.isPublished === true);
-		if (activeSplit && activeSplit.id.trim() !== '') {
-			try {
-				const { data: zidSplit } = await axios.get<ZIDSplit>(
-					`https://tools.flyindycenter.com/api/splits/${activeSplit.id}`,
+		const primaryEnvironment = vnasConfiguration.environments.find(
+			(e) => e.isPrimary && !e.isDisabled,
+		);
+		if (!primaryEnvironment) {
+			throw new Error('vNAS configuration has no primary environment');
+		}
+
+		const { data: activeConfiguration } = await axios.get<VnasActiveConfiguration>(
+			`${primaryEnvironment.apiBaseUrl}/artccs/ZID/airspace-configuration`,
+		);
+
+		if (!activeConfiguration.id) {
+			await deleteByPattern(redis, 'split:i:*');
+		} else {
+			const findConfiguration = (artcc: VnasArtcc) =>
+				artcc.airspaceConfigurations?.find((c) => c.id === activeConfiguration.id);
+
+			let airspaceConfiguration = findConfiguration(
+				await getZidArtcc(vnasConfiguration.dataApiBaseUrl),
+			);
+
+			if (!airspaceConfiguration) {
+				airspaceConfiguration = findConfiguration(
+					await getZidArtcc(vnasConfiguration.dataApiBaseUrl, true),
 				);
+			}
+
+			if (!airspaceConfiguration) {
+				console.error(`active configuration ${activeConfiguration.id} not found for ZID`);
+				await deleteByPattern(redis, 'split:i:*');
+			} else {
+				const assignments: ZidSectorAssignment[] = (
+					airspaceConfiguration.sectorAssignments ?? []
+				).map((a) => ({
+					owningSectorId: a.owningSectorId.trim(),
+					assignedIds: (a.assignedIds ?? []).map((id) => id.trim()),
+				}));
+
+				for (const override of activeConfiguration.overrides ?? []) {
+					const owner = override.owningSectorId.trim();
+					const sectorIds = (override.sectorIds ?? []).map((id) => id.trim());
+					if (sectorIds.length === 0) continue;
+
+					const overridden = new Set(sectorIds);
+					for (const assignment of assignments) {
+						assignment.assignedIds = assignment.assignedIds.filter((id) => !overridden.has(id));
+					}
+
+					let target = assignments.find((a) => a.owningSectorId === owner);
+					if (!target) {
+						target = { owningSectorId: owner, assignedIds: [] };
+						assignments.push(target);
+					}
+					target.assignedIds.push(...sectorIds);
+				}
 
 				const entries: string[] = [];
-				zidSplit.groups.forEach((g) => {
-					const owner = g.name.replace(/\D/g, '');
-					if (owner === '') return;
+				for (const assignment of assignments) {
+					const owner = assignment.owningSectorId.replace(/\D/g, '');
+					if (owner === '') continue;
 
-					g.areas.forEach((a) => {
-						if (a.category !== 'Center') return;
-						const sector = a.short.replace(/\D/g, '');
-						if (sector.trim() === '') return;
+					for (const id of assignment.assignedIds) {
+						if (!/^\d+$/.test(id)) continue;
+						entries.push(`split:i:${id}`, owner);
+					}
+				}
 
-						entries.push(`split:i:${sector}`, owner);
-					});
-				});
-
-				await msetWithTtl(redis, entries);
-			} catch (e) {
-				console.error('error fetching zid split', e instanceof Error ? e.message : e);
+				if (entries.length === 0) {
+					await deleteByPattern(redis, 'split:i:*');
+				} else {
+					await msetWithTtl(redis, entries);
+				}
 			}
 		}
 	} catch (e) {
-		console.error('error fetching zid split list', e instanceof Error ? e.message : e);
+		console.error('error fetching zid split', e instanceof Error ? e.message : e);
 	}
 
 	try {
